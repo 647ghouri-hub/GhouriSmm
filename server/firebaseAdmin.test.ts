@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isIamPermissionError, parseServiceAccountEnv } from './firebaseAdmin.ts';
+import {
+  isFirestoreDatabaseNotFoundError,
+  isIamPermissionError,
+  parseServiceAccountEnv,
+} from './firebaseAdmin.ts';
 
 test('parseServiceAccountEnv parses raw JSON and unescapes private key newlines', () => {
   const raw = JSON.stringify({
@@ -44,4 +48,14 @@ test('isIamPermissionError detects GCP IAM errors and non-GCP Hostinger ADC/meta
   assert.equal(isIamPermissionError(new Error('Unable to detect a Project Id in the current environment.')), true);
   assert.equal(isIamPermissionError(new Error('16 UNAUTHENTICATED: invalid metadata')), true);
   assert.equal(isIamPermissionError(new Error('Validation error: quantity out of range')), false);
+});
+
+test('isFirestoreDatabaseNotFoundError detects missing Firestore database errors without matching validation errors', () => {
+  assert.equal(isFirestoreDatabaseNotFoundError({ code: 5, message: '5 NOT_FOUND:' }), true);
+  assert.equal(isFirestoreDatabaseNotFoundError({ code: 'NOT_FOUND' }), true);
+  assert.equal(
+    isFirestoreDatabaseNotFoundError(new Error("Database '(default)' not found. Please check your project configuration.")),
+    true
+  );
+  assert.equal(isFirestoreDatabaseNotFoundError(new Error('Order item missing')), false);
 });

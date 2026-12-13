@@ -13,6 +13,7 @@ import {
   adminDb,
   ensureUserAndAdminBootstrap,
   firebaseConfig,
+  isFirestoreDatabaseNotFoundError,
   isIamPermissionError,
   isOwnerEmailMatch,
 } from '../firebaseAdmin.ts';
@@ -117,6 +118,13 @@ export async function requireActiveUser(
         } catch {
           // Fall through to 503 if REST verification itself fails
         }
+      }
+      if (isFirestoreDatabaseNotFoundError(err)) {
+        res.status(503).json({
+          error: 'FIRESTORE_NOT_CREATED',
+          message: `Firestore database has not been created yet in Firebase project "${firebaseConfig.projectId}". Create it in Firebase Console -> Build -> Firestore Database.`,
+        });
+        return;
       }
       if (isIamPermissionError(err)) {
         res.status(503).json({
@@ -279,6 +287,13 @@ export async function requireAdmin(
         }
       }
 
+      if (isFirestoreDatabaseNotFoundError(err)) {
+        res.status(503).json({
+          error: 'FIRESTORE_NOT_CREATED',
+          message: `Firestore database has not been created yet in Firebase project "${firebaseConfig.projectId}". Create it in Firebase Console -> Build -> Firestore Database.`,
+        });
+        return;
+      }
       if (isIamPermissionError(err)) {
         res.status(503).json({
           error: 'SERVER_IAM_REQUIRED',

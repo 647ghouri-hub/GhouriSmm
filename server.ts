@@ -9,7 +9,11 @@ import {
   syncAllProviderCatalogsAndPrices,
   syncOrdersWithProviders,
 } from './server/logic/ordersAndLedger.ts';
-import { isIamPermissionError } from './server/firebaseAdmin.ts';
+import {
+  firebaseConfig,
+  isFirestoreDatabaseNotFoundError,
+  isIamPermissionError,
+} from './server/firebaseAdmin.ts';
 import { shouldServeSpaFallback } from './server/routing.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -155,13 +159,26 @@ async function startServer() {
     });
   }
 
+  let loggedMissingDbNotice = false;
+  const handleSchedulerError = (label: string, err: unknown) => {
+    if (isIamPermissionError(err)) return;
+    if (isFirestoreDatabaseNotFoundError(err)) {
+      if (!loggedMissingDbNotice) {
+        loggedMissingDbNotice = true;
+        console.log(
+          `[scheduler] Firestore database "${firebaseConfig.firestoreDatabaseId || '(default)'}" is not created yet on project "${firebaseConfig.projectId}". Background sync paused until created.`
+        );
+      }
+      return;
+    }
+    console.warn(`[scheduler] ${label} error:`, err instanceof Error ? err.message : err);
+  };
+
   // Scheduled order status & auto-refund sync every 2 minutes
   const SYNC_INTERVAL_MS = 2 * 60 * 1000;
   setInterval(() => {
     syncOrdersWithProviders().catch((err) => {
-      if (!isIamPermissionError(err)) {
-        console.warn('[scheduler] Order sync cycle error:', err instanceof Error ? err.message : err);
-      }
+      handleSchedulerError('Order sync cycle', err);
     });
   }, SYNC_INTERVAL_MS);
 
@@ -169,9 +186,7 @@ async function startServer() {
   const DAILY_CATALOG_SYNC_MS = 24 * 60 * 60 * 1000;
   setInterval(() => {
     syncAllProviderCatalogsAndPrices().catch((err) => {
-      if (!isIamPermissionError(err)) {
-        console.warn('[scheduler] Daily catalog safety sync error:', err instanceof Error ? err.message : err);
-      }
+      handleSchedulerError('Daily catalog safety sync', err);
     });
   }, DAILY_CATALOG_SYNC_MS);
 }

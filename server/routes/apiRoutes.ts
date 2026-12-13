@@ -6,8 +6,10 @@ import {
   emailToInviteId,
   ensureUserAndAdminBootstrap,
   FieldValue,
+  firebaseConfig,
   getConfiguredOwnerEmail,
   getSafeClientIp,
+  isFirestoreDatabaseNotFoundError,
   isIamPermissionError,
 } from '../firebaseAdmin.ts';
 import {
@@ -109,6 +111,13 @@ function handleServerError(
   err: unknown,
   fallback: string
 ) {
+  if (isFirestoreDatabaseNotFoundError(err)) {
+    res.status(503).json({
+      error: 'FIRESTORE_NOT_CREATED',
+      message: `Firestore database has not been created yet in Firebase project "${firebaseConfig.projectId}". Open Firebase Console -> Build -> Firestore Database -> Create database.`,
+    });
+    return;
+  }
   if (isIamPermissionError(err)) {
     res.status(503).json({
       error: 'SERVER_IAM_REQUIRED',

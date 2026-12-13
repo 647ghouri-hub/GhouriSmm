@@ -1,6 +1,12 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
-import { adminDb, FieldValue, isIamPermissionError } from '../firebaseAdmin.ts';
+import {
+  adminDb,
+  FieldValue,
+  firebaseConfig,
+  isFirestoreDatabaseNotFoundError,
+  isIamPermissionError,
+} from '../firebaseAdmin.ts';
 import { sha256Hex } from '../crypto.ts';
 import { publicApiV2Schema } from '../validation.ts';
 import { placeOrderServer, refundOrderInTx } from '../logic/ordersAndLedger.ts';
@@ -250,6 +256,12 @@ publicApiV2Router.post('/', async (req, res) => {
       res.json({ cancel: 1 });
     }
   } catch (err) {
+    if (isFirestoreDatabaseNotFoundError(err)) {
+      res.status(503).json({
+        error: `Firestore database has not been created yet in Firebase project "${firebaseConfig.projectId}".`,
+      });
+      return;
+    }
     if (isIamPermissionError(err)) {
       res.status(503).json({
         error: 'Server Firebase Admin SDK credentials are not configured. Set FIREBASE_SERVICE_ACCOUNT_JSON on the server.',

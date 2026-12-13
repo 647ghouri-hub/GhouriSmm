@@ -20,6 +20,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { auth, db, googleProvider } from '../lib/firebase';
+import firebaseConfig from '../../firebase-applet-config.json';
 import type { AdminPermissions, AdminRole } from '../types/smm';
 import {
   createDefaultAdminPermissions,
@@ -260,7 +261,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
       let friendly = raw;
       if (code === 'auth/unauthorized-domain' || raw.includes('auth/unauthorized-domain')) {
-        friendly = `This domain (${host}) is not authorized in Firebase Authentication. Add "${host}" under Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+        friendly = `This domain (${host}) is not authorized in Firebase Authentication for project "${firebaseConfig.projectId}". Add "${host}" under Firebase Console (${firebaseConfig.projectId}) -> Authentication -> Settings -> Authorized domains.`;
       } else if (code === 'auth/popup-blocked' || raw.includes('auth/popup-blocked')) {
         friendly = 'Sign-in popup was blocked by your browser. Please allow popups for this site and try again.';
       } else if (

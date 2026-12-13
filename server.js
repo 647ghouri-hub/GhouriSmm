@@ -189,6 +189,13 @@ function isIamPermissionError(err) {
   const lower = msg.toLowerCase();
   return record.code === 7 || record.code === 16 || record.code === "PERMISSION_DENIED" || record.code === "UNAUTHENTICATED" || msg.includes("7 PERMISSION_DENIED") || msg.includes("16 UNAUTHENTICATED") || msg.includes("PERMISSION_DENIED") || lower.includes("could not refresh access token") || lower.includes("could not load the default credentials") || lower.includes("unable to detect a project id") || lower.includes("failed to determine project id") || lower.includes("metadata.google.internal") || lower.includes("credential implementation provided");
 }
+function isFirestoreDatabaseNotFoundError(err) {
+  if (!err || typeof err !== "object") return false;
+  const record = err;
+  const msg = typeof record.message === "string" ? record.message : "";
+  const lower = msg.toLowerCase();
+  return record.code === 5 || record.code === "NOT_FOUND" || msg.includes("5 NOT_FOUND") || lower.includes("database") && lower.includes("not found");
+}
 function isOwnerEmailMatch(decoded) {
   const configured = getConfiguredOwnerEmail();
   if (!configured) return false;
@@ -337,7 +344,7 @@ async function ensureUserAndAdminBootstrap(decoded, fallbackName) {
       profile: existingData
     };
   } catch (err) {
-    if (isIamPermissionError(err)) {
+    if (isIamPermissionError(err) || isFirestoreDatabaseNotFoundError(err)) {
       const fallbackRole = ownerMatch ? "owner" : "user";
       return {
         isAdmin: fallbackRole === "owner",
@@ -506,6 +513,13 @@ async function requireActiveUser(req, res, next) {
         } catch {
         }
       }
+      if (isFirestoreDatabaseNotFoundError(err)) {
+        res.status(503).json({
+          error: "FIRESTORE_NOT_CREATED",
+          message: `Firestore database has not been created yet in Firebase project "${firebaseConfig.projectId}". Create it in Firebase Console -> Build -> Firestore Database.`
+        });
+        return;
+      }
       if (isIamPermissionError(err)) {
         res.status(503).json({
           error: "SERVER_IAM_REQUIRED",
@@ -637,6 +651,13 @@ async function requireAdmin(req, res, next) {
           return;
         } catch {
         }
+      }
+      if (isFirestoreDatabaseNotFoundError(err)) {
+        res.status(503).json({
+          error: "FIRESTORE_NOT_CREATED",
+          message: `Firestore database has not been created yet in Firebase project "${firebaseConfig.projectId}". Create it in Firebase Console -> Build -> Firestore Database.`
+        });
+        return;
       }
       if (isIamPermissionError(err)) {
         res.status(503).json({
@@ -3841,6 +3862,13 @@ var adminLoginFailures = /* @__PURE__ */ new Map();
 var ADMIN_LOGIN_WINDOW_MS = 15 * 60 * 1e3;
 var ADMIN_LOGIN_MAX_ATTEMPTS = 5;
 function handleServerError(res, err, fallback) {
+  if (isFirestoreDatabaseNotFoundError(err)) {
+    res.status(503).json({
+      error: "FIRESTORE_NOT_CREATED",
+      message: `Firestore database has not been created yet in Firebase project "${firebaseConfig.projectId}". Open Firebase Console -> Build -> Firestore Database -> Create database.`
+    });
+    return;
+  }
   if (isIamPermissionError(err)) {
     res.status(503).json({
       error: "SERVER_IAM_REQUIRED",
@@ -6336,6 +6364,12 @@ publicApiV2Router.post("/", async (req, res) => {
       res.json({ cancel: 1 });
     }
   } catch (err) {
+    if (isFirestoreDatabaseNotFoundError(err)) {
+      res.status(503).json({
+        error: `Firestore database has not been created yet in Firebase project "${firebaseConfig.projectId}".`
+      });
+      return;
+    }
     if (isIamPermissionError(err)) {
       res.status(503).json({
         error: "Server Firebase Admin SDK credentials are not configured. Set FIREBASE_SERVICE_ACCOUNT_JSON on the server."
@@ -6494,20 +6528,30 @@ async function startServer() {
       );
     });
   }
+  let loggedMissingDbNotice = false;
+  const handleSchedulerError = (label, err) => {
+    if (isIamPermissionError(err)) return;
+    if (isFirestoreDatabaseNotFoundError(err)) {
+      if (!loggedMissingDbNotice) {
+        loggedMissingDbNotice = true;
+        console.log(
+          `[scheduler] Firestore database "${firebaseConfig.firestoreDatabaseId || "(default)"}" is not created yet on project "${firebaseConfig.projectId}". Background sync paused until created.`
+        );
+      }
+      return;
+    }
+    console.warn(`[scheduler] ${label} error:`, err instanceof Error ? err.message : err);
+  };
   const SYNC_INTERVAL_MS = 2 * 60 * 1e3;
   setInterval(() => {
     syncOrdersWithProviders().catch((err) => {
-      if (!isIamPermissionError(err)) {
-        console.warn("[scheduler] Order sync cycle error:", err instanceof Error ? err.message : err);
-      }
+      handleSchedulerError("Order sync cycle", err);
     });
   }, SYNC_INTERVAL_MS);
   const DAILY_CATALOG_SYNC_MS = 24 * 60 * 60 * 1e3;
   setInterval(() => {
     syncAllProviderCatalogsAndPrices().catch((err) => {
-      if (!isIamPermissionError(err)) {
-        console.warn("[scheduler] Daily catalog safety sync error:", err instanceof Error ? err.message : err);
-      }
+      handleSchedulerError("Daily catalog safety sync", err);
     });
   }, DAILY_CATALOG_SYNC_MS);
 }

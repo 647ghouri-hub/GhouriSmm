@@ -141,6 +141,19 @@ export function isIamPermissionError(err: unknown): boolean {
   );
 }
 
+export function isFirestoreDatabaseNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const record = err as { code?: unknown; message?: unknown };
+  const msg = typeof record.message === 'string' ? record.message : '';
+  const lower = msg.toLowerCase();
+  return (
+    record.code === 5 ||
+    record.code === 'NOT_FOUND' ||
+    msg.includes('5 NOT_FOUND') ||
+    (lower.includes('database') && lower.includes('not found'))
+  );
+}
+
 export function isOwnerEmailMatch(decoded: DecodedIdToken): boolean {
   const configured = getConfiguredOwnerEmail();
   if (!configured) return false;
@@ -320,7 +333,7 @@ export async function ensureUserAndAdminBootstrap(
       profile: existingData,
     };
   } catch (err) {
-    if (isIamPermissionError(err)) {
+    if (isIamPermissionError(err) || isFirestoreDatabaseNotFoundError(err)) {
       const fallbackRole: AdminRole = ownerMatch ? 'owner' : 'user';
       return {
         isAdmin: fallbackRole === 'owner',
