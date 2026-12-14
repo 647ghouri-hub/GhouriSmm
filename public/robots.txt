@@ -1,0 +1,15 @@
+User-agent: *
+Allow: /
+Allow: /services
+Allow: /terms
+Allow: /privacy
+Allow: /refund-policy
+
+Disallow: /dashboard
+Disallow: /admin
+Disallow: /api
+Disallow: /login
+Disallow: /signup
+Disallow: /forgot-password
+
+Sitemap: https://ghourismm.com/sitemap.xml

@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-route
 import { Loader2, ShieldAlert } from 'lucide-react';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { ToastContainer } from './components/ui/ToastContainer';
+import { SeoManager } from './components/seo/SeoManager';
 import { AppStateProvider, useAppState } from './context/AppStateContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
@@ -140,6 +141,7 @@ function PermissionGuard({
 function AppRouterContent() {
   return (
     <>
+      <SeoManager />
       <Routes>
               {/* Public Website Routes */}
               <Route

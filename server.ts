@@ -58,6 +58,34 @@ async function ensureProductionDist(distDir: string): Promise<boolean> {
   }
 }
 
+function resolvePublicOrigin(req: express.Request): string {
+  const configured = process.env.APP_URL?.trim();
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.origin;
+      }
+    } catch {
+      // Fallback to request origin
+    }
+  }
+  const host = req.get('host');
+  if (host && /^[a-zA-Z0-9._:-]+$/.test(host)) {
+    const proto = req.protocol === 'https' ? 'https' : 'http';
+    return `${proto}://${host}`;
+  }
+  return 'https://ghourismm.com';
+}
+
+function escapeAttr(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
@@ -84,6 +112,56 @@ async function startServer() {
 
   app.get('/healthz', (_req, res) => {
     res.status(200).send('ok');
+  });
+
+  // Dynamic SEO crawl endpoints
+  app.get('/robots.txt', (req, res) => {
+    const origin = resolvePublicOrigin(req);
+    res
+      .type('text/plain')
+      .setHeader('Cache-Control', 'public, max-age=3600')
+      .send(
+        [
+          'User-agent: *',
+          'Allow: /',
+          'Allow: /services',
+          'Allow: /terms',
+          'Allow: /privacy',
+          'Allow: /refund-policy',
+          '',
+          'Disallow: /dashboard',
+          'Disallow: /admin',
+          'Disallow: /api',
+          'Disallow: /login',
+          'Disallow: /signup',
+          'Disallow: /forgot-password',
+          '',
+          `Sitemap: ${origin}/sitemap.xml`,
+          '',
+        ].join('\n')
+      );
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    const origin = escapeAttr(resolvePublicOrigin(req));
+    const urls = [
+      { path: '/', changefreq: 'daily', priority: '1.0' },
+      { path: '/services', changefreq: 'daily', priority: '0.9' },
+      { path: '/terms', changefreq: 'monthly', priority: '0.4' },
+      { path: '/privacy', changefreq: 'monthly', priority: '0.4' },
+      { path: '/refund-policy', changefreq: 'monthly', priority: '0.4' },
+    ];
+    const xml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+      ...urls.map(
+        (u) =>
+          `  <url>\n    <loc>${origin}${u.path}</loc>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
+      ),
+      '</urlset>',
+      '',
+    ].join('\n');
+    res.type('application/xml').setHeader('Cache-Control', 'public, max-age=3600').send(xml);
   });
 
   // Public Reseller API v2 (rate-limited, API-key authenticated)
@@ -131,8 +209,18 @@ async function startServer() {
       }
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
+        const origin = resolvePublicOrigin(req);
+        const safePath = req.path.startsWith('/') ? req.path : `/${req.path}`;
+        const pageUrl = escapeAttr(`${origin}${safePath}`);
+        const ogImage = escapeAttr(`${origin}/og-cover.jpg`);
+        let html = fs.readFileSync(indexHtml, 'utf8');
+        html = html
+          .replace('</head>', `    <link rel="canonical" href="${pageUrl}" />\n  </head>`)
+          .replace('<meta property="og:url" content="/" />', `<meta property="og:url" content="${pageUrl}" />`)
+          .replace('<meta property="og:image" content="/og-cover.jpg" />', `<meta property="og:image" content="${ogImage}" />`)
+          .replace('<meta name="twitter:image" content="/og-cover.jpg" />', `<meta name="twitter:image" content="${ogImage}" />`);
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-        res.sendFile(indexHtml);
+        res.type('text/html').send(html);
       } else {
         res
           .status(503)

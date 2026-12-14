@@ -17,6 +17,8 @@ export function shouldServeSpaFallback(reqPath: string): boolean {
     '.webp',
     '.svg',
     '.ico',
+    '.txt',
+    '.xml',
     '.woff',
     '.woff2',
     '.ttf',

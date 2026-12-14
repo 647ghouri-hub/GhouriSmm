@@ -751,26 +751,24 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     return () => unsub();
   }, []);
 
-  // Sync SEO title, description, and favicon dynamically
+  // Sync custom admin-configured favicon (falls back to /favicon.svg)
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    if (siteSettings.seoTitle) {
-      document.title = siteSettings.seoTitle;
+    const targetHref = siteSettings.faviconUrl?.trim() || '/favicon.svg';
+    let link = document.querySelector<HTMLLinkElement>('link[rel="icon"][type="image/svg+xml"]') ||
+      document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'icon';
+      document.head.appendChild(link);
     }
-    const metaDesc = document.querySelector('meta[name="description"]');
-    if (metaDesc && siteSettings.seoDescription) {
-      metaDesc.setAttribute('content', siteSettings.seoDescription);
+    if (siteSettings.faviconUrl?.trim()) {
+      link.removeAttribute('type');
+    } else {
+      link.type = 'image/svg+xml';
     }
-    if (siteSettings.faviconUrl) {
-      let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-      if (!link) {
-        link = document.createElement('link');
-        link.rel = 'icon';
-        document.head.appendChild(link);
-      }
-      link.href = siteSettings.faviconUrl;
-    }
-  }, [siteSettings.seoTitle, siteSettings.seoDescription, siteSettings.faviconUrl]);
+    link.href = targetHref;
+  }, [siteSettings.faviconUrl]);
 
   // Public Firestore listener for settings/cms & settings/legal
   useEffect(() => {

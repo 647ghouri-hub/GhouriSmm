@@ -497,7 +497,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   faviconUrl: '',
   seoTitle: 'GhouriSmm — Next-Gen SMM & Reseller Growth Panel',
   seoDescription:
-    'Enterprise-grade social media marketing panel with wholesale pricing, instant API fulfillment, real-time analytics, and automated refill protection.',
+    'Scale social growth with GhouriSmm. Automated wholesale SMM services, transparent rates, real-time tracking, and API v2 fulfillment.',
   currency: 'USD',
   currencySymbol: '$',
   currencyRates: { ...DEFAULT_CURRENCY_RATES },
