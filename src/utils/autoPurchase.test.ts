@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   calculateOrderFinancials,
   classifyProviderError,
+  computeAnalyticsBreakdown,
   computeDailyAnalyticsSeries,
   computeProfitReport,
   isBalanceCacheValid,
@@ -10,7 +11,7 @@ import {
   mapUpstreamOrderStatus,
   redactApiKeyFromText,
 } from './autoPurchase';
-import type { ProviderConfig, SmmOrder } from '../types/smm';
+import type { PaymentProof, ProviderConfig, SmmOrder } from '../types/smm';
 
 test('classifyProviderError distinguishes permanent, ambiguous timeout, and retryable errors', () => {
   const invalidLink = classifyProviderError('Error: Invalid link provided');
@@ -302,3 +303,95 @@ test('computeDailyAnalyticsSeries builds continuous UTC day buckets with accurat
   assert.equal(nov16.revenue, 0);
   assert.equal(nov16.profit, 0);
 });
+
+test('computeAnalyticsBreakdown aggregates 90D window, approved deposits, status counts, and top categories', () => {
+  const now = Date.UTC(2026, 10, 18, 12, 0, 0);
+  const orders: SmmOrder[] = [
+    {
+      id: 1,
+      userId: 'u1',
+      userEmail: 'a@test.com',
+      serviceId: 101,
+      serviceName: 'IG Followers',
+      serviceType: 'Default',
+      category: 'Instagram',
+      sellPrice: 15,
+      providerCost: 9,
+      profit: 6,
+      link: 'https://instagram.com/a',
+      quantity: 1000,
+      charge: 15,
+      refundedAmount: 0,
+      startCount: 0,
+      remains: 0,
+      status: 'Completed',
+      createdAt: '2026-11-18 10:00',
+      createdAtMs: Date.UTC(2026, 10, 18, 10, 0, 0),
+      providerOrderId: '101',
+    },
+    {
+      id: 2,
+      userId: 'u2',
+      userEmail: 'b@test.com',
+      serviceId: 102,
+      serviceName: 'TikTok Views',
+      serviceType: 'Default',
+      category: 'TikTok',
+      sellPrice: 5,
+      providerCost: 2,
+      profit: 3,
+      link: 'https://tiktok.com/@b',
+      quantity: 1000,
+      charge: 5,
+      refundedAmount: 0,
+      startCount: 0,
+      remains: 1000,
+      status: 'Processing',
+      createdAt: '2026-09-25 08:00',
+      createdAtMs: Date.UTC(2026, 8, 25, 8, 0, 0),
+      providerOrderId: '102',
+    },
+  ];
+  const proofs: PaymentProof[] = [
+    {
+      id: 'p1',
+      userId: 'u1',
+      userEmail: 'a@test.com',
+      method: 'JazzCash / Raast',
+      amount: 50,
+      referenceId: 'TID-1001',
+      submittedAt: '2026-11-18 09:00',
+      createdAtMs: Date.UTC(2026, 10, 18, 9, 0, 0),
+      status: 'Approved',
+      note: 'Instant credit',
+      screenshotLabel: 'receipt.png',
+    },
+    {
+      id: 'p2',
+      userId: 'u2',
+      userEmail: 'b@test.com',
+      method: 'Binance Pay',
+      amount: 100,
+      referenceId: 'BIN-1002',
+      submittedAt: '2026-11-18 09:30',
+      createdAtMs: Date.UTC(2026, 10, 18, 9, 30, 0),
+      status: 'Pending',
+      note: 'Pending manual verification',
+      screenshotLabel: 'receipt2.png',
+    },
+  ];
+
+  const report = computeAnalyticsBreakdown(orders, proofs, 90, now);
+  assert.equal(report.daily.length, 90);
+  assert.equal(report.windowTotals.ordersCount, 2);
+  assert.equal(report.windowTotals.revenue, 20);
+  assert.equal(report.windowTotals.profit, 9);
+  assert.equal(report.windowTotals.depositsCount, 1);
+  assert.equal(report.windowTotals.depositsAmount, 50);
+  assert.equal(report.windowTotals.avgOrderValue, 10);
+  assert.equal(report.categoryBreakdown[0].category, 'Instagram');
+  assert.equal(report.categoryBreakdown[0].revenue, 15);
+  assert.equal(report.statusBreakdown.find((s) => s.status === 'Completed')?.count, 1);
+  assert.equal(report.statusBreakdown.find((s) => s.status === 'Processing')?.count, 1);
+});
+

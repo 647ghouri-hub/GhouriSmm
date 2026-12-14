@@ -525,6 +525,8 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   autoDisableLossRisk: false,
   autoAdjustPriceOnRateIncrease: false,
   providerBalanceCacheSeconds: 45,
+  autoApproveDeposits: true,
+  autoApproveMaxAmount: 500,
   paymentMethods: {
     manualJazzCash: true,
     manualEasyPaisa: true,

@@ -97,6 +97,11 @@ export function AdminPaymentsPage() {
                   </div>
 
                   <p className="text-xs text-[var(--text-muted)]">{proof.note}</p>
+                  {proof.reviewedBy && (
+                    <div className="text-[11px] font-mono text-[var(--text-muted)]">
+                      Verified by: <span className="text-[var(--text)]">{proof.reviewedBy}</span>
+                    </div>
+                  )}
 
                   <button
                     type="button"

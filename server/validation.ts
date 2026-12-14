@@ -193,6 +193,8 @@ export const settingsUpdateSchema = z.object({
   autoDisableLossRisk: z.boolean().optional(),
   autoAdjustPriceOnRateIncrease: z.boolean().optional(),
   providerBalanceCacheSeconds: z.number().int().min(30).max(60).optional(),
+  autoApproveDeposits: z.boolean().optional(),
+  autoApproveMaxAmount: z.number().min(0).max(1_000_000).optional(),
   paymentMethods: z
     .object({
       manualJazzCash: z.boolean(),

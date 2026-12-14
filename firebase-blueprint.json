@@ -118,6 +118,7 @@
         "servicesCount": { "type": "number" },
         "status": { "type": "string", "enum": ["Connected", "Degraded", "Disconnected"] },
         "latencyMs": { "type": "number" },
+        "lastError": { "type": "string", "maxLength": 500 },
         "lastSyncedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -259,7 +260,7 @@
     },
     "TransactionRecord": {
       "title": "TransactionRecord",
-      "description": "Immutable financial ledger entry written only by the server inside Firestore transactions.",
+      "description": "Immutable financial ledger entry written inside atomic Firestore transactions by the server or a verified admin.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -343,6 +344,7 @@
         "seoDescription": { "type": "string", "maxLength": 400 },
         "currency": { "type": "string", "minLength": 3, "maxLength": 8 },
         "currencySymbol": { "type": "string", "maxLength": 8 },
+        "currencyRates": { "type": "object" },
         "defaultTheme": { "type": "string", "minLength": 2, "maxLength": 64 },
         "displayFont": { "type": "string", "maxLength": 80 },
         "bodyFont": { "type": "string", "maxLength": 80 },
@@ -351,6 +353,7 @@
         "globalMarginPercent": { "type": "number" },
         "minDeposit": { "type": "number" },
         "supportEmail": { "type": "string", "maxLength": 200 },
+        "whatsappNumber": { "type": "string", "maxLength": 40 },
         "maintenanceMode": { "type": "boolean" },
         "maintenanceMessage": { "type": "string", "maxLength": 600 },
         "adminSessionDuration": { "type": "string", "enum": ["12h", "7d"] },
@@ -358,6 +361,8 @@
         "autoDisableLossRisk": { "type": "boolean" },
         "autoAdjustPriceOnRateIncrease": { "type": "boolean" },
         "providerBalanceCacheSeconds": { "type": "number" },
+        "autoApproveDeposits": { "type": "boolean" },
+        "autoApproveMaxAmount": { "type": "number" },
         "paymentMethods": { "type": "object" },
         "manualPaymentInstructions": { "type": "object" },
         "updatedAt": { "type": "string", "format": "date-time" },
@@ -463,7 +468,7 @@
     },
     "/transactions/{transactionId}": {
       "schema": { "$ref": "#/entities/TransactionRecord" },
-      "description": "Financial ledger; owner or admin read, server-only writes."
+      "description": "Financial ledger; owner or admin read, immutable server or verified-admin atomic creation."
     },
     "/paymentProofs/{proofId}": {
       "schema": { "$ref": "#/entities/PaymentProof" },

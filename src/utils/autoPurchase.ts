@@ -1,4 +1,4 @@
-import type { OrderStatus, ProviderConfig, ServiceType, SmmOrder } from '../types/smm.ts';
+import type { OrderStatus, PaymentProof, ProviderConfig, ServiceType, SmmOrder } from '../types/smm.ts';
 import { calculateOrderCharge, resolveEffectiveRate, roundCurrency } from './smm.ts';
 
 export type UpstreamErrorKind = 'permanent' | 'ambiguous_timeout' | 'retryable';
@@ -175,6 +175,37 @@ export interface DailyAnalyticsPoint {
   profit: number;
 }
 
+export interface DailyAnalyticsWithDeposits extends DailyAnalyticsPoint {
+  depositsAmount: number;
+  depositsCount: number;
+}
+
+export interface OrderStatusBreakdownRow {
+  status: string;
+  count: number;
+  revenue: number;
+}
+
+export interface CategoryBreakdownRow {
+  category: string;
+  ordersCount: number;
+  revenue: number;
+}
+
+export interface AnalyticsBreakdownReport {
+  daily: DailyAnalyticsWithDeposits[];
+  statusBreakdown: OrderStatusBreakdownRow[];
+  categoryBreakdown: CategoryBreakdownRow[];
+  windowTotals: {
+    revenue: number;
+    profit: number;
+    ordersCount: number;
+    depositsAmount: number;
+    depositsCount: number;
+    avgOrderValue: number;
+  };
+}
+
 function emptyPeriod(): PeriodFinancials {
   return { ordersCount: 0, revenue: 0, cost: 0, profit: 0 };
 }
@@ -186,13 +217,17 @@ function addOrderToPeriod(period: PeriodFinancials, rev: number, cost: number, p
   period.profit = roundCurrency(period.profit + profit, 4);
 }
 
-function extractOrderTimestampMs(o: SmmOrder): number {
-  if (typeof o.createdAtMs === 'number' && Number.isFinite(o.createdAtMs)) {
-    return o.createdAtMs;
+function parseGenericTimestampMs(createdAtMs?: number, rawStr?: string): number {
+  if (typeof createdAtMs === 'number' && Number.isFinite(createdAtMs)) {
+    return createdAtMs;
   }
-  const raw = String(o.createdAt || '').trim();
+  const raw = String(rawStr || '').trim();
   if (!raw) return Number.NaN;
   return Date.parse(raw.replace(' ', 'T') + (raw.includes('T') ? '' : 'Z'));
+}
+
+function extractOrderTimestampMs(o: SmmOrder): number {
+  return parseGenericTimestampMs(o.createdAtMs, o.createdAt);
 }
 
 function computeOrderFinancialSnapshot(o: SmmOrder): {
@@ -266,6 +301,115 @@ export function computeDailyAnalyticsSeries(
   }
 
   return buckets;
+}
+
+function normalizeStatusBucketLabel(status: OrderStatus): string {
+  if (status === 'Pending - Awaiting Stock' || status === 'Needs Review') return 'Review / Queue';
+  if (status === 'Canceled' || status === 'Failed') return 'Canceled / Failed';
+  return status;
+}
+
+export function computeAnalyticsBreakdown(
+  orders: SmmOrder[],
+  paymentProofs: PaymentProof[] = [],
+  days = 14,
+  nowMs = Date.now()
+): AnalyticsBreakdownReport {
+  const safeDays = Math.max(1, Math.min(90, Math.floor(Number(days) || 14)));
+  const startOfToday = new Date(nowMs);
+  startOfToday.setUTCHours(0, 0, 0, 0);
+  const todayUtcMs = startOfToday.getTime();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const windowStartMs = todayUtcMs - (safeDays - 1) * dayMs;
+
+  const daily: DailyAnalyticsWithDeposits[] = [];
+  const bucketByKey = new Map<string, DailyAnalyticsWithDeposits>();
+
+  for (let i = safeDays - 1; i >= 0; i -= 1) {
+    const currentDayMs = todayUtcMs - i * dayMs;
+    const dateKey = formatUtcDateKey(currentDayMs);
+    const point: DailyAnalyticsWithDeposits = {
+      dateKey,
+      label: formatUtcShortLabel(currentDayMs),
+      ordersCount: 0,
+      revenue: 0,
+      cost: 0,
+      profit: 0,
+      depositsAmount: 0,
+      depositsCount: 0,
+    };
+    daily.push(point);
+    bucketByKey.set(dateKey, point);
+  }
+
+  const statusMap = new Map<string, OrderStatusBreakdownRow>();
+  const categoryMap = new Map<string, CategoryBreakdownRow>();
+  let totalRevenue = 0;
+  let totalProfit = 0;
+  let totalOrdersCount = 0;
+  let totalDepositsAmount = 0;
+  let totalDepositsCount = 0;
+
+  for (const o of orders) {
+    const tsMs = extractOrderTimestampMs(o);
+    if (!Number.isFinite(tsMs) || tsMs < windowStartMs) continue;
+    const key = formatUtcDateKey(tsMs);
+    const bucket = bucketByKey.get(key);
+    if (!bucket) continue;
+
+    const { netRevenue, effectiveCost, effectiveProfit } = computeOrderFinancialSnapshot(o);
+    bucket.ordersCount += 1;
+    bucket.revenue = roundCurrency(bucket.revenue + netRevenue, 4);
+    bucket.cost = roundCurrency(bucket.cost + effectiveCost, 4);
+    bucket.profit = roundCurrency(bucket.profit + effectiveProfit, 4);
+
+    totalOrdersCount += 1;
+    totalRevenue = roundCurrency(totalRevenue + netRevenue, 4);
+    totalProfit = roundCurrency(totalProfit + effectiveProfit, 4);
+
+    const statusLabel = normalizeStatusBucketLabel(o.status);
+    const sRow = statusMap.get(statusLabel) || { status: statusLabel, count: 0, revenue: 0 };
+    sRow.count += 1;
+    sRow.revenue = roundCurrency(sRow.revenue + netRevenue, 4);
+    statusMap.set(statusLabel, sRow);
+
+    const catLabel = (o.category || 'Other').trim() || 'Other';
+    const cRow = categoryMap.get(catLabel) || { category: catLabel, ordersCount: 0, revenue: 0 };
+    cRow.ordersCount += 1;
+    cRow.revenue = roundCurrency(cRow.revenue + netRevenue, 4);
+    categoryMap.set(catLabel, cRow);
+  }
+
+  for (const p of paymentProofs) {
+    if (p.status !== 'Approved') continue;
+    const tsMs = parseGenericTimestampMs(p.createdAtMs, p.submittedAt);
+    if (!Number.isFinite(tsMs) || tsMs < windowStartMs) continue;
+    const key = formatUtcDateKey(tsMs);
+    const bucket = bucketByKey.get(key);
+    if (!bucket) continue;
+
+    const amt = Math.max(0, roundCurrency(Number(p.amount) || 0, 2));
+    bucket.depositsAmount = roundCurrency(bucket.depositsAmount + amt, 2);
+    bucket.depositsCount += 1;
+    totalDepositsAmount = roundCurrency(totalDepositsAmount + amt, 2);
+    totalDepositsCount += 1;
+  }
+
+  return {
+    daily,
+    statusBreakdown: Array.from(statusMap.values()).sort((a, b) => b.count - a.count),
+    categoryBreakdown: Array.from(categoryMap.values())
+      .sort((a, b) => b.revenue - a.revenue || b.ordersCount - a.ordersCount)
+      .slice(0, 6),
+    windowTotals: {
+      revenue: totalRevenue,
+      profit: totalProfit,
+      ordersCount: totalOrdersCount,
+      depositsAmount: totalDepositsAmount,
+      depositsCount: totalDepositsCount,
+      avgOrderValue: totalOrdersCount > 0 ? roundCurrency(totalRevenue / totalOrdersCount, 2) : 0,
+    },
+  };
 }
 
 export function computeProfitReport(

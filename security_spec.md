@@ -6,7 +6,7 @@
 3. `providers`, `providerServices`, and `auditLogs` are strictly unreadable and unwritable by non-admin users.
 4. `settings/site` is readable publicly (to hydrate `defaultTheme`, `siteName`, `logoUrl`, `currency`, `announcement`), and writable ONLY by verified admins.
 5. `services` are publicly readable when `enabled == true` (or by admins for all states), and writable ONLY by verified admins.
-6. Balance mutations (`users.balance`), ledger entries (`transactions`), and order creation (`orders`) are forbidden on client Firestore writes and occur strictly through server endpoints using the Firebase Admin SDK.
+6. Non-admin users are strictly forbidden from mutating `users.balance`, creating `transactions`, or self-approving `paymentProofs`; wallet credits and ledger entries occur atomically through server endpoints or verified-admin transactions.
 7. Every document creation and update enforces strict `hasAll` / `hasOnly` / `affectedKeys().hasOnly()` checks, string length bounds, ID format checks (`isValidId`), and `request.time` server timestamps.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Must Return PERMISSION_DENIED)

@@ -182,6 +182,7 @@ export interface Transaction {
   userId?: string;
   userEmail?: string;
   date: string;
+  createdAtMs?: number;
   type: TransactionType;
   description: string;
   reason?: string;
@@ -267,6 +268,7 @@ export interface PaymentProof {
   amount: number;
   referenceId: string;
   submittedAt: string;
+  createdAtMs?: number;
   status: PaymentProofStatus;
   note: string;
   screenshotLabel: string;
@@ -358,6 +360,8 @@ export interface SiteSettings {
   autoDisableLossRisk: boolean;
   autoAdjustPriceOnRateIncrease: boolean;
   providerBalanceCacheSeconds: number;
+  autoApproveDeposits: boolean;
+  autoApproveMaxAmount: number;
   paymentMethods: PaymentMethodsConfig;
   manualPaymentInstructions: ManualPaymentInstructions;
 }

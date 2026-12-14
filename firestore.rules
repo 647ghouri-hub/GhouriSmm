@@ -9,7 +9,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Global Helpers (Email & admins/{email} Based — Zero Custom Claim Dependency)
+    // Global Helpers (Verified Email & admins/{email} Based)
     // -------------------------------------------------------------------------
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
@@ -44,14 +44,20 @@ service cloud.firestore {
         && request.auth.token.email is string;
     }
 
-    function isOwner() {
+    function hasVerifiedEmail() {
       return hasTokenEmail()
+        && ('email_verified' in request.auth.token)
+        && request.auth.token.email_verified == true;
+    }
+
+    function isOwner() {
+      return hasVerifiedEmail()
         && request.auth.token.email.lower() == '647ghouri@gmail.com';
     }
 
     function isAdmin() {
       return isOwner() || (
-        hasTokenEmail()
+        hasVerifiedEmail()
         && exists(/databases/$(database)/documents/admins/$(request.auth.token.email.lower()))
         && get(/databases/$(database)/documents/admins/$(request.auth.token.email.lower())).data.get('status', 'Active') != 'Suspended'
       );
@@ -131,6 +137,79 @@ service cloud.firestore {
         && data.status in ['Pending', 'Accepted', 'Revoked']
         && data.invitedBy is string && data.invitedBy.size() >= 1 && data.invitedBy.size() <= 200
         && data.createdAt is timestamp;
+    }
+
+    function isValidDebugProbe(data, debugId) {
+      return data.keys().hasAll(['id', 'uid', 'email', 'role', 'createdAt'])
+        && data.keys().hasOnly(['id', 'uid', 'email', 'role', 'createdAt'])
+        && data.id == debugId
+        && isValidId(data.id)
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 1 && data.email.size() <= 200
+        && data.role in ['owner', 'admin', 'user']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProviderConfig(data, providerId) {
+      return data.keys().hasAll([
+          'id', 'name', 'apiUrl', 'apiKeyMasked', 'adapterType', 'enabled',
+          'balance', 'currency', 'servicesCount', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'apiUrl', 'apiKeyEncrypted', 'apiKeyMasked', 'adapterType',
+          'note', 'enabled', 'balance', 'currency', 'lowBalanceThreshold',
+          'lowBalanceAlert', 'servicesCount', 'status', 'latencyMs', 'lastError',
+          'lastSyncedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.id == providerId
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.apiUrl is string && data.apiUrl.size() >= 8 && data.apiUrl.size() <= 500
+        && isOptionalString(data, 'apiKeyEncrypted', 1000)
+        && data.apiKeyMasked is string && data.apiKeyMasked.size() <= 64
+        && data.adapterType == 'smm_v2'
+        && isOptionalString(data, 'note', 500)
+        && data.enabled is bool
+        && data.balance is number
+        && data.currency is string && data.currency.size() <= 16
+        && isOptionalNumber(data, 'lowBalanceThreshold')
+        && isOptionalBool(data, 'lowBalanceAlert')
+        && data.servicesCount is number && data.servicesCount >= 0
+        && data.status in ['Connected', 'Degraded', 'Disconnected']
+        && isOptionalNumber(data, 'latencyMs')
+        && isOptionalString(data, 'lastError', 500)
+        && isOptionalTimestamp(data, 'lastSyncedAt')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProviderService(data, docId) {
+      return data.keys().hasAll([
+          'id', 'providerId', 'providerServiceId', 'name', 'category',
+          'providerRatePer1000', 'min', 'max', 'fetchedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'providerId', 'providerName', 'providerServiceId', 'name', 'category',
+          'serviceType', 'description', 'providerRatePer1000', 'previousProviderRate',
+          'priceChanged', 'min', 'max', 'refill', 'dripFeed', 'cancel', 'fetchedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && isValidId(data.providerId)
+        && isOptionalString(data, 'providerName', 120)
+        && data.providerServiceId is string && data.providerServiceId.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 240
+        && data.category is string && data.category.size() <= 80
+        && isOptionalString(data, 'description', 1000)
+        && data.providerRatePer1000 is number && data.providerRatePer1000 >= 0
+        && isOptionalNumber(data, 'previousProviderRate')
+        && isOptionalBool(data, 'priceChanged')
+        && data.min is number && data.min >= 1
+        && data.max is number && data.max >= data.min
+        && isOptionalBool(data, 'refill')
+        && isOptionalBool(data, 'dripFeed')
+        && isOptionalBool(data, 'cancel')
+        && data.fetchedAt is timestamp;
     }
 
     function isValidServiceCategory(data, categoryId) {
@@ -264,6 +343,31 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidTransaction(data, transactionId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'type', 'description', 'reason', 'actorEmail',
+          'amount', 'balanceBefore', 'balanceAfter', 'method', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userEmail', 'type', 'description', 'reason', 'actorEmail',
+          'amount', 'balanceBefore', 'balanceAfter', 'method', 'referenceId', 'createdAt'
+        ])
+        && data.id == transactionId
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && isOptionalString(data, 'userEmail', 200)
+        && data.type in ['Deposit', 'Order', 'Refund', 'Adjustment']
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 300
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 300
+        && data.actorEmail is string && data.actorEmail.size() >= 1 && data.actorEmail.size() <= 200
+        && data.amount is number
+        && data.balanceBefore is number && data.balanceBefore >= 0
+        && data.balanceAfter is number && data.balanceAfter >= 0
+        && data.method is string && data.method.size() >= 1 && data.method.size() <= 80
+        && isOptionalString(data, 'referenceId', 128)
+        && data.createdAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Health Check & Admin Diagnostic Write Test Collections
     // -------------------------------------------------------------------------
@@ -275,7 +379,16 @@ service cloud.firestore {
     match /debug/{debugId} {
       allow get: if isValidId(debugId) && isAdmin();
       allow list: if isAdmin();
-      allow create, update, delete: if isValidId(debugId) && isAdmin();
+      allow create: if isValidId(debugId)
+        && isAdmin()
+        && isValidDebugProbe(incoming(), debugId)
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(debugId)
+        && isAdmin()
+        && isValidDebugProbe(incoming(), debugId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(debugId) && isAdmin();
     }
 
     // -------------------------------------------------------------------------
@@ -317,9 +430,13 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            isAdmin()
-            && incoming().balance == existing().balance
-            && !(existing().email.lower() == '647ghouri@gmail.com' && incoming().role != 'owner')
+            !(existing().email.lower() == '647ghouri@gmail.com' && incoming().role != 'owner')
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'displayName', 'photoURL', 'role', 'tier', 'status',
+              'balance', 'customRates', 'lastLogin', 'updatedAt'
+            ])
+            && isAdmin()
           ) ||
           (
             isSelf(userId)
@@ -338,7 +455,7 @@ service cloud.firestore {
     match /admins/{adminEmail} {
       allow get: if isValidEmailId(adminEmail) && (
         isOwner() ||
-        (hasTokenEmail() && request.auth.token.email.lower() == adminEmail)
+        (hasVerifiedEmail() && request.auth.token.email.lower() == adminEmail)
       );
       allow list: if isOwner();
 
@@ -350,6 +467,7 @@ service cloud.firestore {
       allow update: if isValidEmailId(adminEmail)
         && isOwner()
         && isValidAdminRecord(incoming(), adminEmail)
+        && incoming().createdAt == existing().createdAt
         && adminEmail != '647ghouri@gmail.com';
 
       allow delete: if isValidEmailId(adminEmail)
@@ -375,25 +493,45 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Providers & Provider Raw Services (Admin Read/Write)
+    // Providers & Provider Raw Services (Admin Read/Write with Schema Validation)
     // -------------------------------------------------------------------------
     match /providers/{providerId} {
       allow get: if isValidId(providerId) && isAdmin();
       allow list: if isAdmin();
-      allow create, update, delete: if isValidId(providerId) && isAdmin();
+      allow create: if isValidId(providerId)
+        && isAdmin()
+        && isValidProviderConfig(incoming(), providerId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(providerId)
+        && isAdmin()
+        && isValidProviderConfig(incoming(), providerId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(providerId) && isAdmin();
     }
 
     match /providerServices/{docId} {
       allow get: if isValidId(docId) && isAdmin();
       allow list: if isAdmin();
-      allow create, update, delete: if isValidId(docId) && isAdmin();
+      allow create: if isValidId(docId)
+        && isAdmin()
+        && isValidProviderService(incoming(), docId)
+        && incoming().fetchedAt == request.time;
+      allow update: if isValidId(docId)
+        && isAdmin()
+        && isValidProviderService(incoming(), docId)
+        && incoming().id == existing().id
+        && incoming().fetchedAt == request.time;
+      allow delete: if isValidId(docId) && isAdmin();
     }
 
     // -------------------------------------------------------------------------
     // Categories & Published Services (Public Read Enabled; Admin Read/Write All)
     // -------------------------------------------------------------------------
     match /categories/{categoryId} {
-      allow get: if isValidId(categoryId);
+      allow get: if isValidId(categoryId) && (existing().enabled == true || isAdmin());
       allow list: if resource.data.enabled == true || isAdmin();
 
       allow create: if isValidId(categoryId)
@@ -440,7 +578,13 @@ service cloud.firestore {
     match /transactions/{transactionId} {
       allow get: if isValidId(transactionId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create, update, delete: if false;
+      allow create: if isValidId(transactionId)
+        && isSignedIn()
+        && isValidTransaction(incoming(), transactionId)
+        && incoming().createdAt == request.time
+        && isAdmin()
+        && exists(/databases/$(database)/documents/users/$(incoming().userId));
+      allow update, delete: if false;
     }
 
     match /paymentProofs/{proofId} {
@@ -459,7 +603,18 @@ service cloud.firestore {
             && incoming().updatedAt == request.time
           )
         );
-      allow update, delete: if isValidId(proofId) && isAdmin();
+      allow update: if isValidId(proofId)
+        && isSignedIn()
+        && isValidPaymentProof(incoming(), proofId)
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status == 'Pending'
+        && incoming().status in ['Approved', 'Rejected']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isValidId(proofId) && isAdmin();
     }
 
     // -------------------------------------------------------------------------
@@ -545,8 +700,8 @@ service cloud.firestore {
     // Audit Logs & Provider API Logs
     // -------------------------------------------------------------------------
     match /auditLogs/{logId} {
-      allow get: if isValidId(logId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(logId) && (isOwner() || (isAdmin() && existing().actorUid == request.auth.uid));
+      allow list: if isOwner() || (isAdmin() && resource.data.actorUid == request.auth.uid);
       allow create, update, delete: if false;
     }
 

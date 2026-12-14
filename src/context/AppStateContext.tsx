@@ -4,11 +4,13 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -304,7 +306,14 @@ interface AppStateContextValue {
     note: string,
     screenshotLabel: string,
     screenshotPreviewUrl?: string
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    status?: 'Pending' | 'Approved' | 'Rejected';
+    autoApproved?: boolean;
+    amountCredited?: number;
+    newBalance?: number;
+  }>;
   createTicket: (subject: string, category: SupportTicket['category'], priority: TicketPriority, message: string) => Promise<void>;
   replyToTicket: (ticketId: string, body: string, sender: 'user' | 'support') => Promise<void>;
   updateTicketStatus: (ticketId: string, status: SupportTicket['status']) => Promise<void>;
@@ -537,6 +546,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
   const unsubsRef = useRef<Unsubscribe[]>([]);
   const encryptedKeysRef = useRef<Map<string, string>>(new Map());
+  const prevOrderStatusRef = useRef<Map<number, OrderStatus> | null>(null);
+  const prevProofStatusRef = useRef<Map<string, PaymentProof['status']> | null>(null);
 
   const clearPrivateSubs = useCallback(() => {
     for (const u of unsubsRef.current) {
@@ -612,7 +623,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             : typeof data?.error === 'string' && data.error
               ? data.error
               : `Request failed (${res.status})`;
-        throw new Error(errText);
+        const err = new Error(errText) as Error & { status?: number; code?: string };
+        err.status = res.status;
+        err.code = typeof data?.error === 'string' ? data.error : undefined;
+        throw err;
       }
       return data as T;
     },
@@ -672,6 +686,14 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           autoDisableLossRisk: Boolean(d.autoDisableLossRisk),
           autoAdjustPriceOnRateIncrease: Boolean(d.autoAdjustPriceOnRateIncrease),
           providerBalanceCacheSeconds: Number(d.providerBalanceCacheSeconds ?? 45),
+          autoApproveDeposits:
+            d.autoApproveDeposits !== undefined
+              ? Boolean(d.autoApproveDeposits)
+              : DEFAULT_SITE_SETTINGS.autoApproveDeposits,
+          autoApproveMaxAmount:
+            d.autoApproveMaxAmount !== undefined
+              ? Number(d.autoApproveMaxAmount)
+              : DEFAULT_SITE_SETTINGS.autoApproveMaxAmount,
           paymentMethods: {
             manualJazzCash: rawPm.manualJazzCash !== undefined ? Boolean(rawPm.manualJazzCash) : true,
             manualEasyPaisa: rawPm.manualEasyPaisa !== undefined ? Boolean(rawPm.manualEasyPaisa) : true,
@@ -802,8 +824,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   // Public categories listener (all for admin, enabled for public)
   useEffect(() => {
     const q = isAdmin
-      ? query(collection(db, 'categories'))
-      : query(collection(db, 'categories'), where('enabled', '==', true));
+      ? query(collection(db, 'categories'), limit(100))
+      : query(collection(db, 'categories'), where('enabled', '==', true), limit(100));
 
     const unsub = onSnapshot(
       q,
@@ -836,8 +858,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   // Public services subscription (replaced with full admin subscription when isAdmin)
   useEffect(() => {
     const q = isAdmin
-      ? query(collection(db, 'services'))
-      : query(collection(db, 'services'), where('enabled', '==', true));
+      ? query(collection(db, 'services'), limit(500))
+      : query(collection(db, 'services'), where('enabled', '==', true), limit(500));
 
     const unsub = onSnapshot(
       q,
@@ -865,7 +887,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const refreshProviders = useCallback(async () => {
     if (!auth.currentUser) return;
     try {
-      const snap = await getDocs(collection(db, 'providers'));
+      const snap = await getDocs(query(collection(db, 'providers'), limit(100)));
       const keyMap = new Map<string, string>();
       const list = snap.docs
         .map((d) => {
@@ -901,7 +923,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const refreshTeam = useCallback(async () => {
     if (!authUser || authRole !== 'owner') return;
     try {
-      const adminsSnap = await getDocs(collection(db, 'admins'));
+      const adminsSnap = await getDocs(query(collection(db, 'admins'), limit(100)));
       const list: AdminMemberRecord[] = adminsSnap.docs.map((d) => {
         const x = d.data();
         const docEmail = normalizeEmail(String(x.email || d.id));
@@ -1008,6 +1030,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       );
       unsubsRef.current.push(uSub);
 
+      prevOrderStatusRef.current = null;
+      prevProofStatusRef.current = null;
+
       // Orders subscription (Admin gets all, User gets own)
       const ordersQuery = adminFlag
         ? query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(200))
@@ -1018,6 +1043,35 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           const list = snap.docs
             .map((d) => mapOrderDoc(d.id, d.data() as Record<string, unknown>, adminFlag))
             .sort((a, b) => b.id - a.id);
+
+          const ownOrders = list.filter((o) => o.userId === user.uid);
+          if (prevOrderStatusRef.current === null) {
+            const initMap = new Map<number, OrderStatus>();
+            ownOrders.forEach((o) => initMap.set(o.id, o.status));
+            prevOrderStatusRef.current = initMap;
+          } else {
+            const prevMap = prevOrderStatusRef.current;
+            const nextMap = new Map<number, OrderStatus>();
+            for (const o of ownOrders) {
+              const oldStatus = prevMap.get(o.id);
+              nextMap.set(o.id, o.status);
+              if (oldStatus && oldStatus !== o.status) {
+                if (o.status === 'Completed') {
+                  showToast('success', `Order #${o.id} completed`, `${o.serviceName} delivered.`);
+                } else if (o.status === 'Canceled' || o.status === 'Failed' || o.status === 'Partial') {
+                  showToast(
+                    'warning',
+                    `Order #${o.id} ${o.status.toLowerCase()}`,
+                    'Wallet refund applied automatically where eligible.'
+                  );
+                } else if (o.status === 'Processing' || o.status === 'In Progress') {
+                  showToast('info', `Order #${o.id} ${o.status.toLowerCase()}`, o.serviceName);
+                }
+              }
+            }
+            prevOrderStatusRef.current = nextMap;
+          }
+
           setOrders(list);
         },
         (err) => console.warn('[orders snapshot]', err.message)
@@ -1037,6 +1091,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
                 userId: String(x.userId || ''),
                 userEmail: String(x.userEmail || ''),
                 date: formatTs(x.createdAt),
+                createdAtMs: extractTsMs(x.createdAt),
                 type: (x.type as Transaction['type']) || 'Order',
                 description: String(x.description || ''),
                 reason: String(x.reason || ''),
@@ -1048,7 +1103,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
                 referenceId: String(x.referenceId || ''),
               };
             })
-            .sort((a, b) => b.date.localeCompare(a.date));
+            .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0) || b.date.localeCompare(a.date));
           setTransactions(list);
         },
         (err) => console.warn('[transactions snapshot]', err.message)
@@ -1073,6 +1128,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
                 amount: Number(x.amount || 0),
                 referenceId: String(x.referenceId || ''),
                 submittedAt: formatTs(x.createdAt),
+                createdAtMs: extractTsMs(x.createdAt),
                 status: (x.status as PaymentProof['status']) || 'Pending',
                 note: String(x.note || ''),
                 screenshotLabel: String(x.screenshotLabel || ''),
@@ -1080,7 +1136,28 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
                 reviewedBy: x.reviewedBy ? String(x.reviewedBy) : undefined,
               };
             })
-            .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+            .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0) || b.submittedAt.localeCompare(a.submittedAt));
+
+          const ownProofs = list.filter((p) => p.userId === user.uid);
+          if (prevProofStatusRef.current === null) {
+            const initMap = new Map<string, PaymentProof['status']>();
+            ownProofs.forEach((p) => initMap.set(p.id, p.status));
+            prevProofStatusRef.current = initMap;
+          } else {
+            const prevMap = prevProofStatusRef.current;
+            const nextMap = new Map<string, PaymentProof['status']>();
+            for (const p of ownProofs) {
+              const oldStatus = prevMap.get(p.id);
+              nextMap.set(p.id, p.status);
+              if (oldStatus === 'Pending' && p.status === 'Approved') {
+                showToast('success', 'Deposit approved', `$${p.amount.toFixed(2)} added to your wallet.`);
+              } else if (oldStatus === 'Pending' && p.status === 'Rejected') {
+                showToast('error', 'Deposit rejected', `Reference ${p.referenceId} could not be verified.`);
+              }
+            }
+            prevProofStatusRef.current = nextMap;
+          }
+
           setPaymentProofs(list);
         },
         (err) => console.warn('[paymentProofs snapshot]', err.message)
@@ -1099,7 +1176,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             const x = d.data();
             let msgs: SupportTicket['messages'] = [];
             try {
-              const msgSnap = await getDocs(query(collection(db, 'tickets', d.id, 'messages'), orderBy('createdAt', 'asc')));
+              const msgSnap = await getDocs(
+                query(collection(db, 'tickets', d.id, 'messages'), orderBy('createdAt', 'asc'), limit(100))
+              );
               msgs = msgSnap.docs.map((m) => {
                 const md = m.data();
                 return {
@@ -1194,7 +1273,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
         if (hasAdminPermission(resolvedRole, resolvedPerms, 'manageProviders')) {
           const provSub = onSnapshot(
-            query(collection(db, 'providers')),
+            query(collection(db, 'providers'), limit(100)),
             (snap) => {
               const keyMap = new Map<string, string>();
               const list = snap.docs
@@ -1282,7 +1361,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
         if (resolvedRole === 'owner') {
           const adminsSub = onSnapshot(
-            query(collection(db, 'admins')),
+            query(collection(db, 'admins'), limit(100)),
             (snap) => {
               const list: AdminMemberRecord[] = snap.docs.map((d) => {
                 const x = d.data();
@@ -1309,7 +1388,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           unsubsRef.current.push(adminsSub);
 
           const invitesSub = onSnapshot(
-            query(collection(db, 'adminInvites')),
+            query(collection(db, 'adminInvites'), limit(100)),
             (snap) => {
               const list: AdminInviteRecord[] = snap.docs.map((d) => {
                 const x = d.data();
@@ -1372,6 +1451,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     clearPrivateSubs,
     lastAuthAtMs,
     sessionDuration,
+    showToast,
   ]);
 
   // -------------------------------------------------------------------------
@@ -1541,7 +1621,14 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'You must be signed in to submit a payment proof.' };
       }
       try {
-        await apiFetch('/api/payments/proof', {
+        const res = await apiFetch<{
+          ok: boolean;
+          proofId?: string;
+          status?: 'Pending' | 'Approved' | 'Rejected';
+          autoApproved?: boolean;
+          amountCredited?: number;
+          newBalance?: number;
+        }>('/api/payments/proof', {
           method: 'POST',
           body: JSON.stringify({
             method,
@@ -1552,10 +1639,58 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             screenshotPreviewUrl,
           }),
         });
+        if (res.autoApproved && res.amountCredited !== undefined) {
+          if (typeof res.newBalance === 'number' && Number.isFinite(res.newBalance)) {
+            setUserBalance(res.newBalance);
+          }
+          const formattedCredit = formatConvertedPrice(res.amountCredited, {
+            displayCurrency,
+            baseCurrency: siteSettings.currency,
+            rates: siteSettings.currencyRates,
+            customBaseSymbol: siteSettings.currencySymbol,
+            decimals: 2,
+          });
+          showToast(
+            'success',
+            'Wallet credited automatically',
+            `${formattedCredit} added to your balance (Ref: ${referenceId}).`
+          );
+          return {
+            ok: true,
+            status: 'Approved' as const,
+            autoApproved: true,
+            amountCredited: res.amountCredited,
+            newBalance: res.newBalance,
+          };
+        }
         showToast('success', 'Payment proof submitted', `Reference ${referenceId} queued for admin review.`);
-        return { ok: true };
+        return { ok: true, status: 'Pending' as const, autoApproved: false };
       } catch (apiErr) {
+        const errObj = apiErr as Error & { status?: number; code?: string };
+        const msg = errObj?.message || 'Submission failed.';
+        const shouldFallbackToClientProof =
+          errObj?.code === 'SERVER_IAM_REQUIRED' ||
+          errObj?.code === 'FIRESTORE_NOT_CREATED' ||
+          msg.includes('unreachable') ||
+          (typeof errObj?.status === 'number' && errObj.status >= 502) ||
+          apiErr instanceof TypeError;
+
+        if (!shouldFallbackToClientProof) {
+          showToast('error', 'Deposit not accepted', msg);
+          return { ok: false, error: msg };
+        }
+
         try {
+          const trimmedRef = referenceId.trim();
+          const normalizedRef = trimmedRef.toLowerCase();
+          const duplicateLocal = paymentProofs.some(
+            (p) => p.referenceId.trim().toLowerCase() === normalizedRef && p.status !== 'Rejected'
+          );
+          if (duplicateLocal) {
+            const dupMsg = `Reference ID "${trimmedRef}" has already been submitted.`;
+            showToast('error', 'Duplicate reference ID', dupMsg);
+            return { ok: false, error: dupMsg };
+          }
           const proofRef = doc(collection(db, 'paymentProofs'));
           await setDoc(proofRef, {
             id: proofRef.id,
@@ -1563,7 +1698,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             userEmail: firebaseUser.email || userEmail || '',
             method: method.trim(),
             amount: Math.round(amount * 100) / 100,
-            referenceId: referenceId.trim(),
+            referenceId: trimmedRef,
             note: (note || 'Manual wallet top-up proof.').trim(),
             screenshotLabel: (screenshotLabel || 'receipt').trim(),
             screenshotPreviewUrl: screenshotPreviewUrl || '',
@@ -1571,21 +1706,26 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-          showToast('success', 'Payment proof submitted', `Reference ${referenceId} queued for admin review.`);
-          return { ok: true };
+          showToast('success', 'Payment proof submitted', `Reference ${trimmedRef} queued for admin review.`);
+          return { ok: true, status: 'Pending' as const, autoApproved: false };
         } catch (fsErr) {
-          const msg =
-            fsErr instanceof Error
-              ? fsErr.message
-              : apiErr instanceof Error
-                ? apiErr.message
-                : 'Submission failed.';
-          showToast('error', 'Submission failed', msg);
-          return { ok: false, error: msg };
+          const fsMsg = fsErr instanceof Error ? fsErr.message : msg;
+          showToast('error', 'Submission failed', fsMsg);
+          return { ok: false, error: fsMsg };
         }
       }
     },
-    [apiFetch, firebaseUser, showToast, userEmail]
+    [
+      apiFetch,
+      displayCurrency,
+      firebaseUser,
+      paymentProofs,
+      showToast,
+      siteSettings.currency,
+      siteSettings.currencyRates,
+      siteSettings.currencySymbol,
+      userEmail,
+    ]
   );
 
   const createTicket = useCallback(
@@ -1682,13 +1822,16 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
   const updateUserProfile = useCallback(
     async (name: string) => {
-      if (!firebaseUser || !name.trim()) return;
+      if (!firebaseUser) return;
+      const cleanName = name.trim().slice(0, 120);
+      if (!cleanName) return;
       try {
         await updateDoc(doc(db, 'users', firebaseUser.uid), {
-          name: name.trim(),
+          name: cleanName,
+          displayName: cleanName,
           updatedAt: serverTimestamp(),
         });
-        await updateProfile(firebaseUser, { displayName: name.trim() }).catch(() => {});
+        await updateProfile(firebaseUser, { displayName: cleanName }).catch(() => {});
         showToast('success', 'Profile saved');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}`);
@@ -1994,22 +2137,21 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       if (!prov) {
         throw new Error('Selected provider was not found.');
       }
-      if (!apiKeyEncrypted) {
-        throw new Error('Encrypted API key not loaded yet. Click Refresh or edit and re-save this provider.');
-      }
 
-      const res = await apiFetch<{ services: ProviderRawService[]; total?: number }>(
-        '/api/provider-gateway/services',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            providerId,
-            providerName: prov.name,
-            apiUrl: prov.apiUrl,
-            apiKeyEncrypted,
-          }),
-        }
-      );
+      const res = await apiFetch<{
+        services: ProviderRawService[];
+        total?: number;
+        resolvedApiUrl?: string;
+        suggestedApiUrl?: string;
+      }>('/api/provider-gateway/services', {
+        method: 'POST',
+        body: JSON.stringify({
+          providerId,
+          providerName: prov.name,
+          apiUrl: prov.apiUrl,
+          ...(apiKeyEncrypted ? { apiKeyEncrypted } : {}),
+        }),
+      });
 
       const importedByProvSvcId = new Map<string, SmmService>();
       for (const svc of services) {
@@ -2031,6 +2173,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       });
 
       await updateDoc(doc(db, 'providers', providerId), {
+        ...(res.suggestedApiUrl ? { apiUrl: res.suggestedApiUrl } : {}),
         status: 'Connected',
         lastError: '',
         lastSyncedAt: serverTimestamp(),
@@ -2161,9 +2304,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
   const syncAllServicePrices = useCallback(async () => {
     try {
-      const enabledProviders = providers.filter(
-        (p) => p.enabled && encryptedKeysRef.current.has(p.id)
-      );
+      const enabledProviders = providers.filter((p) => p.enabled);
       if (enabledProviders.length === 0) {
         showToast('warning', 'No connected providers', 'Add and connect an active provider first.');
         return;
@@ -2175,17 +2316,19 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
       for (const prov of enabledProviders) {
         const apiKeyEncrypted = encryptedKeysRef.current.get(prov.id);
-        if (!apiKeyEncrypted) continue;
         try {
-          const res = await apiFetch<{ services: ProviderRawService[] }>('/api/provider-gateway/services', {
-            method: 'POST',
-            body: JSON.stringify({
-              providerId: prov.id,
-              providerName: prov.name,
-              apiUrl: prov.apiUrl,
-              apiKeyEncrypted,
-            }),
-          });
+          const res = await apiFetch<{ services: ProviderRawService[]; suggestedApiUrl?: string }>(
+            '/api/provider-gateway/services',
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                providerId: prov.id,
+                providerName: prov.name,
+                apiUrl: prov.apiUrl,
+                ...(apiKeyEncrypted ? { apiKeyEncrypted } : {}),
+              }),
+            }
+          );
           checkedProviders += 1;
 
           const upstreamMap = new Map<string, ProviderRawService>();
@@ -2264,7 +2407,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
   const seedInitialCatalog = useCallback(async () => {
     try {
+      const actor = authEmail || DEFAULT_OWNER_EMAIL;
       const batch = writeBatch(db);
+
       INITIAL_SERVICES.forEach((s, idx) => {
         const id = `seed_${s.id}`;
         batch.set(doc(db, 'services', id), {
@@ -2273,7 +2418,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           providerId: 'seed_local',
           providerName: s.providerName,
           providerServiceId: String(s.id),
-          isManual: false,
+          isManual: true,
           category: s.category,
           serviceType: s.serviceType,
           name: s.name,
@@ -2295,12 +2440,65 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         });
       });
+
+      const existingCats = await getDocs(query(collection(db, 'categories'), limit(1)));
+      if (existingCats.empty) {
+        DEFAULT_CATEGORIES.forEach((c) => {
+          batch.set(doc(db, 'categories', c.id), {
+            id: c.id,
+            name: c.name,
+            slug: c.slug,
+            icon: c.icon || 'Layers',
+            sortOrder: c.sortOrder,
+            defaultMarginPercent: c.defaultMarginPercent,
+            enabled: c.enabled,
+            updatedAt: serverTimestamp(),
+          });
+        });
+      }
+
+      const [siteSnap, cmsSnap, legalSnap, emailsSnap] = await Promise.all([
+        getDoc(doc(db, 'settings', 'site')),
+        getDoc(doc(db, 'settings', 'cms')),
+        getDoc(doc(db, 'settings', 'legal')),
+        getDoc(doc(db, 'settings', 'emails')),
+      ]);
+
+      if (!siteSnap.exists()) {
+        batch.set(doc(db, 'settings', 'site'), {
+          ...DEFAULT_SITE_SETTINGS,
+          updatedAt: serverTimestamp(),
+          updatedBy: actor,
+        });
+      }
+      if (!cmsSnap.exists()) {
+        batch.set(doc(db, 'settings', 'cms'), {
+          ...DEFAULT_CMS_CONFIG,
+          updatedAt: serverTimestamp(),
+          updatedBy: actor,
+        });
+      }
+      if (!legalSnap.exists()) {
+        batch.set(doc(db, 'settings', 'legal'), {
+          ...DEFAULT_LEGAL_PAGES,
+          updatedAt: serverTimestamp(),
+          updatedBy: actor,
+        });
+      }
+      if (!emailsSnap.exists()) {
+        batch.set(doc(db, 'settings', 'emails'), {
+          ...DEFAULT_EMAIL_TEMPLATES,
+          updatedAt: serverTimestamp(),
+          updatedBy: actor,
+        });
+      }
+
       await batch.commit();
-      showToast('success', 'Starter catalog seeded', `Added ${INITIAL_SERVICES.length} services to Firestore.`);
+      showToast('success', 'Starter catalog seeded', `Added ${INITIAL_SERVICES.length} services and missing defaults to Firestore.`);
     } catch (err) {
       showToast('error', 'Seed failed', err instanceof Error ? err.message : 'Error');
     }
-  }, [showToast]);
+  }, [authEmail, showToast]);
 
   const updateServiceDetails = useCallback(
     async (
@@ -2327,17 +2525,69 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       >
     ) => {
       try {
-        await updateDoc(doc(db, 'services', docId), {
-          ...updates,
+        const cleanUpdates: Record<string, unknown> = {
           updatedAt: serverTimestamp(),
-        });
+        };
+        const existing = services.find((s) => s.docId === docId);
+        let nextMin = existing?.min ?? 1;
+
+        if (updates.name !== undefined) {
+          const v = String(updates.name).trim().slice(0, 240);
+          if (v) cleanUpdates.name = v;
+        }
+        if (updates.category !== undefined) {
+          const v = String(updates.category).trim().slice(0, 80);
+          if (v) cleanUpdates.category = v;
+        }
+        if (updates.description !== undefined) {
+          cleanUpdates.description = String(updates.description).trim().slice(0, 1000);
+        }
+        if (updates.serviceType !== undefined) {
+          cleanUpdates.serviceType = updates.serviceType;
+        }
+        if (updates.marginPercent !== undefined && Number.isFinite(Number(updates.marginPercent))) {
+          cleanUpdates.marginPercent = Math.max(0, Math.min(10000, Number(updates.marginPercent)));
+        }
+        if (updates.ratePer1000 !== undefined && Number.isFinite(Number(updates.ratePer1000))) {
+          cleanUpdates.ratePer1000 = Math.max(0, Number(updates.ratePer1000));
+        }
+        if (updates.min !== undefined && Number.isFinite(Number(updates.min))) {
+          nextMin = Math.max(1, Math.floor(Number(updates.min)));
+          cleanUpdates.min = nextMin;
+        }
+        if (updates.max !== undefined && Number.isFinite(Number(updates.max))) {
+          cleanUpdates.max = Math.max(nextMin, Math.floor(Number(updates.max)));
+        }
+        if (updates.enabled !== undefined) {
+          cleanUpdates.enabled = Boolean(updates.enabled);
+        }
+        if (updates.sortOrder !== undefined && Number.isFinite(Number(updates.sortOrder))) {
+          cleanUpdates.sortOrder = Number(updates.sortOrder);
+        }
+        if (updates.refill !== undefined) {
+          cleanUpdates.refill = Boolean(updates.refill);
+        }
+        if (updates.cancel !== undefined) {
+          cleanUpdates.cancel = Boolean(updates.cancel);
+        }
+        if (updates.backupProviderId !== undefined) {
+          cleanUpdates.backupProviderId = String(updates.backupProviderId).trim().slice(0, 128);
+        }
+        if (updates.backupProviderServiceId !== undefined) {
+          cleanUpdates.backupProviderServiceId = String(updates.backupProviderServiceId).trim().slice(0, 64);
+        }
+        if (updates.backupProviderRatePer1000 !== undefined && Number.isFinite(Number(updates.backupProviderRatePer1000))) {
+          cleanUpdates.backupProviderRatePer1000 = Math.max(0, Number(updates.backupProviderRatePer1000));
+        }
+
+        await updateDoc(doc(db, 'services', docId), cleanUpdates);
         showToast('success', 'Service updated');
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         showToast('error', 'Update failed', msg);
       }
     },
-    [showToast]
+    [services, showToast]
   );
 
   const bulkServicesAction = useCallback(
@@ -2398,6 +2648,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       try {
         const id = `svc_man_${Date.now()}`;
         const maxDisplay = services.reduce((m, s) => Math.max(m, s.id || 1000), 1000);
+        const cleanMin = Math.max(1, Math.floor(Number(payload.min || 1)));
+        const cleanMax = Math.max(cleanMin, Math.floor(Number(payload.max || cleanMin)));
+        const cleanRate = Math.max(0, Number(payload.ratePer1000 || 0));
         await setDoc(doc(db, 'services', id), {
           id,
           displayId: maxDisplay + 1,
@@ -2405,20 +2658,20 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           providerName: 'Manual Fulfillment',
           providerServiceId: `manual_${maxDisplay + 1}`,
           isManual: true,
-          category: payload.category,
+          category: (payload.category || 'Instagram').trim().slice(0, 80) || 'Instagram',
           serviceType: payload.serviceType,
-          name: payload.name.trim(),
-          description: payload.description.trim(),
-          providerRatePer1000: payload.ratePer1000,
+          name: payload.name.trim().slice(0, 240) || `Manual Service ${maxDisplay + 1}`,
+          description: payload.description.trim().slice(0, 1000),
+          providerRatePer1000: cleanRate,
           marginPercent: 0,
-          ratePer1000: payload.ratePer1000,
-          min: payload.min,
-          max: payload.max,
-          avgTime: payload.avgTime || '15 mins',
-          refill: payload.refill,
-          dripFeed: payload.dripFeed,
-          cancel: payload.cancel,
-          enabled: payload.enabled,
+          ratePer1000: cleanRate,
+          min: cleanMin,
+          max: cleanMax,
+          avgTime: (payload.avgTime || '15 mins').trim().slice(0, 64),
+          refill: Boolean(payload.refill),
+          dripFeed: Boolean(payload.dripFeed),
+          cancel: Boolean(payload.cancel),
+          enabled: Boolean(payload.enabled),
           sortOrder: services.length + 1,
           updatedAt: serverTimestamp(),
         });
@@ -2475,21 +2728,27 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       sortOrder?: number;
     }) => {
       try {
-        const slug = payload.name
-          .trim()
+        const cleanName = payload.name.trim().slice(0, 80);
+        if (!cleanName) {
+          throw new Error('Category name is required.');
+        }
+        const rawSlug = cleanName
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-|-$/g, '') || `cat-${Date.now()}`;
-        const id = payload.id || slug.replace(/-/g, '_');
+          .replace(/^-|-$/g, '')
+          .slice(0, 80);
+        const slug = rawSlug || `cat-${Date.now()}`;
+        const rawId = payload.id || slug.replace(/-/g, '_');
+        const id = rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) || `cat_${Date.now()}`;
         await setDoc(
           doc(db, 'categories', id),
           {
             id,
-            name: payload.name.trim(),
+            name: cleanName,
             slug,
-            icon: payload.icon || 'Layers',
+            icon: (payload.icon || 'Layers').trim().slice(0, 40),
             sortOrder: payload.sortOrder ?? categories.length + 1,
-            defaultMarginPercent: Number(payload.defaultMarginPercent || 0),
+            defaultMarginPercent: Math.max(0, Math.min(10000, Number(payload.defaultMarginPercent || 0))),
             enabled: payload.enabled !== false,
             updatedAt: serverTimestamp(),
           },
@@ -2797,10 +3056,69 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         });
         showToast('success', 'Balance adjusted', `New wallet balance: $${res.balanceAfter.toFixed(2)}`);
       } catch (err) {
-        showToast('error', 'Adjustment failed', err instanceof Error ? err.message : 'Error');
+        const errObj = err as Error & { status?: number; code?: string };
+        const msg = errObj?.message || 'Error';
+        const shouldFallbackToClient =
+          errObj?.code === 'SERVER_IAM_REQUIRED' ||
+          errObj?.code === 'FIRESTORE_NOT_CREATED' ||
+          msg.includes('unreachable') ||
+          (typeof errObj?.status === 'number' && errObj.status >= 502) ||
+          err instanceof TypeError;
+
+        if (!shouldFallbackToClient) {
+          showToast('error', 'Adjustment failed', msg);
+          return;
+        }
+
+        try {
+          const cleanDelta = roundCurrency(Number(delta));
+          if (!Number.isFinite(cleanDelta) || cleanDelta === 0) {
+            throw new Error('Adjustment amount must be a non-zero number.');
+          }
+          const cleanReason = (reason || 'Admin manual balance adjustment').trim().slice(0, 300);
+          const actor = (authEmail || firebaseUser?.email || DEFAULT_OWNER_EMAIL).slice(0, 200);
+          const balanceAfter = await runTransaction(db, async (tx) => {
+            const userRef = doc(db, 'users', uid);
+            const userSnap = await tx.get(userRef);
+            if (!userSnap.exists()) {
+              throw new Error('Customer user profile not found.');
+            }
+            const userData = userSnap.data();
+            const balanceBefore = roundCurrency(Number(userData.balance || 0));
+            const nextBalance = roundCurrency(balanceBefore + cleanDelta);
+            if (nextBalance < 0) {
+              throw new Error('Resulting wallet balance cannot be negative.');
+            }
+
+            tx.update(userRef, {
+              balance: nextBalance,
+              updatedAt: serverTimestamp(),
+            });
+
+            const txnRef = doc(collection(db, 'transactions'));
+            tx.set(txnRef, {
+              id: txnRef.id,
+              userId: uid,
+              userEmail: String(userData.email || '').slice(0, 200),
+              type: 'Adjustment',
+              description: cleanReason,
+              reason: cleanReason,
+              actorEmail: actor,
+              amount: cleanDelta,
+              balanceBefore,
+              balanceAfter: nextBalance,
+              method: 'Admin Adjustment',
+              createdAt: serverTimestamp(),
+            });
+            return nextBalance;
+          });
+          showToast('success', 'Balance adjusted', `New wallet balance: $${balanceAfter.toFixed(2)}`);
+        } catch (fsErr) {
+          showToast('error', 'Adjustment failed', fsErr instanceof Error ? fsErr.message : msg);
+        }
       }
     },
-    [apiFetch, showToast]
+    [apiFetch, authEmail, firebaseUser, showToast]
   );
 
   const toggleUserStatus = useCallback(
@@ -2846,10 +3164,122 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           decision === 'Approved' ? `$${res.amountCredited.toFixed(2)} credited via ledger.` : undefined
         );
       } catch (err) {
-        showToast('error', 'Review failed', err instanceof Error ? err.message : 'Error');
+        const errObj = err as Error & { status?: number; code?: string };
+        const msg = errObj?.message || 'Error';
+        const shouldFallbackToClient =
+          errObj?.code === 'SERVER_IAM_REQUIRED' ||
+          errObj?.code === 'FIRESTORE_NOT_CREATED' ||
+          msg.includes('unreachable') ||
+          (typeof errObj?.status === 'number' && errObj.status >= 502) ||
+          err instanceof TypeError;
+
+        if (!shouldFallbackToClient) {
+          showToast('error', 'Review failed', msg);
+          return;
+        }
+
+        try {
+          const proofSnapCheck = await getDoc(doc(db, 'paymentProofs', proofId));
+          if (!proofSnapCheck.exists()) {
+            throw new Error('Payment proof not found.');
+          }
+          const targetRefId = String(proofSnapCheck.data().referenceId || '').trim();
+          const normalizedTargetRef = targetRefId.toLowerCase();
+
+          if (decision === 'Approved' && targetRefId) {
+            const dupProof = paymentProofs.some(
+              (p) =>
+                p.id !== proofId &&
+                p.status === 'Approved' &&
+                p.referenceId.trim().toLowerCase() === normalizedTargetRef
+            );
+            if (dupProof) {
+              throw new Error(`Reference ID "${targetRefId}" has already been approved on another proof.`);
+            }
+            const dupTxnSnap = await getDocs(
+              query(collection(db, 'transactions'), where('referenceId', '==', targetRefId), limit(5))
+            );
+            const hasDepositWithRef = dupTxnSnap.docs.some((d) => d.data().type === 'Deposit');
+            if (hasDepositWithRef) {
+              throw new Error(`Reference ID "${targetRefId}" has already been credited in the ledger.`);
+            }
+          }
+
+          const actor = (authEmail || firebaseUser?.email || DEFAULT_OWNER_EMAIL).slice(0, 200);
+          const amountCredited = await runTransaction(db, async (tx) => {
+            const proofRef = doc(db, 'paymentProofs', proofId);
+            const proofSnap = await tx.get(proofRef);
+            if (!proofSnap.exists()) {
+              throw new Error('Payment proof not found.');
+            }
+            const proofData = proofSnap.data();
+            if (proofData.status !== 'Pending') {
+              throw new Error(`Payment proof has already been ${String(proofData.status).toLowerCase()}.`);
+            }
+
+            let credited = 0;
+            if (decision === 'Approved') {
+              const targetUserId = String(proofData.userId || '');
+              const userRef = doc(db, 'users', targetUserId);
+              const userSnap = await tx.get(userRef);
+              if (!userSnap.exists()) {
+                throw new Error('Customer user profile not found.');
+              }
+              const userData = userSnap.data();
+              const amount = roundCurrency(Number(proofData.amount || 0));
+              if (!Number.isFinite(amount) || amount <= 0) {
+                throw new Error('Invalid payment proof amount.');
+              }
+              const balanceBefore = roundCurrency(Number(userData.balance || 0));
+              const balanceAfter = roundCurrency(balanceBefore + amount);
+
+              tx.update(userRef, {
+                balance: balanceAfter,
+                updatedAt: serverTimestamp(),
+              });
+
+              const txnRef = doc(collection(db, 'transactions'));
+              const methodName = String(proofData.method || 'Manual Deposit').slice(0, 80);
+              const refStr = String(proofData.referenceId || proofId).slice(0, 128);
+              const reasonText = `Approved ${methodName} deposit (${refStr})`.slice(0, 300);
+              tx.set(txnRef, {
+                id: txnRef.id,
+                userId: targetUserId,
+                userEmail: String(proofData.userEmail || userData.email || '').slice(0, 200),
+                type: 'Deposit',
+                description: reasonText,
+                reason: reasonText,
+                actorEmail: actor,
+                amount,
+                balanceBefore,
+                balanceAfter,
+                method: methodName,
+                referenceId: refStr,
+                createdAt: serverTimestamp(),
+              });
+              credited = amount;
+            }
+
+            tx.update(proofRef, {
+              status: decision,
+              reviewedBy: actor,
+              updatedAt: serverTimestamp(),
+            });
+
+            return credited;
+          });
+
+          showToast(
+            decision === 'Approved' ? 'success' : 'warning',
+            `Payment ${decision}`,
+            decision === 'Approved' ? `$${amountCredited.toFixed(2)} credited via ledger.` : undefined
+          );
+        } catch (fsErr) {
+          showToast('error', 'Review failed', fsErr instanceof Error ? fsErr.message : msg);
+        }
       }
     },
-    [apiFetch, showToast]
+    [apiFetch, authEmail, firebaseUser, paymentProofs, showToast]
   );
 
   const saveSiteSettings = useCallback(

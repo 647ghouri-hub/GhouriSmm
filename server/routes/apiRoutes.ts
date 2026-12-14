@@ -35,9 +35,11 @@ import {
   approveOrRejectPaymentProof,
   dispatchOrderWithEngine,
   ensureDefaultSettingsAndCatalog,
+  hasDuplicateDepositReference,
   placeOrderServer,
   processAwaitingStockOrders,
   refundOrderInTx,
+  submitAndAutoCreditPaymentProof,
   syncAllProviderCatalogsAndPrices,
   syncOrdersWithProviders,
 } from '../logic/ordersAndLedger.ts';
@@ -48,6 +50,7 @@ import {
   logProviderApiCall,
 } from '../logic/providerGateway.ts';
 import {
+  getServicesWithEndpointProbe,
   SmmV2Adapter,
   testBalanceWithEndpointProbe,
 } from '../adapters/providerAdapter.ts';
@@ -283,7 +286,7 @@ apiRouter.post('/orders/:orderDocId/refill', requireActiveUser, async (req: Auth
       return;
     }
     const targetProvId = String(o.activeProviderId || o.providerId || '');
-    if (targetProvId === 'manual') {
+    if (targetProvId === 'manual' || targetProvId === 'seed_local' || o.providerOrderId === 'MANUAL') {
       await orderRef.update({
         status: 'Processing',
         refillStatus: 'Requested',
@@ -340,7 +343,13 @@ apiRouter.post('/orders/:orderDocId/cancel', requireActiveUser, async (req: Auth
       return;
     }
     const targetProvId = String(o.activeProviderId || o.providerId || '');
-    if (targetProvId && targetProvId !== 'manual' && o.providerDispatched) {
+    if (
+      targetProvId &&
+      targetProvId !== 'manual' &&
+      targetProvId !== 'seed_local' &&
+      o.providerOrderId !== 'MANUAL' &&
+      o.providerDispatched
+    ) {
       const provSnap = await adminDb.collection('providers').doc(targetProvId).get();
       if (provSnap.exists && provSnap.data()?.apiKeyEncrypted) {
         await executeProviderCall({
@@ -375,11 +384,71 @@ apiRouter.post('/payments/proof', requireActiveUser, async (req: AuthenticatedRe
   try {
     const d = parsed.data;
     const settingsSnap = await adminDb.collection('settings').doc('site').get();
-    const minDep = Number(settingsSnap.data()?.minDeposit ?? 5);
+    const sData = settingsSnap.data() || {};
+    const minDep = Number(sData.minDeposit ?? 5);
     if (d.amount < minDep) {
-      res.status(400).json({ error: `Minimum manual deposit is $${minDep.toFixed(2)}.` });
+      res.status(400).json({ error: `Minimum deposit is $${minDep.toFixed(2)}.` });
       return;
     }
+
+    const methodsCfg = (sData.paymentMethods as Record<string, boolean> | undefined) || {};
+    const mLower = d.method.toLowerCase();
+    if (
+      (mLower.includes('jazz') && methodsCfg.manualJazzCash === false) ||
+      ((mLower.includes('easy') || mLower.includes('sada')) && methodsCfg.manualEasyPaisa === false) ||
+      ((mLower.includes('binance') || mLower.includes('usdt') || mLower.includes('trc20')) &&
+        methodsCfg.manualBinance === false)
+    ) {
+      res.status(400).json({ error: `${d.method} deposits are currently disabled.` });
+      return;
+    }
+
+    const cleanRef = d.referenceId.trim();
+    if (await hasDuplicateDepositReference(cleanRef)) {
+      res.status(409).json({
+        error: `Reference "${cleanRef}" has already been submitted. Each transaction ID can only be credited once.`,
+      });
+      return;
+    }
+
+    const autoApproveEnabled = sData.autoApproveDeposits !== false;
+    const autoApproveMaxAmount = Number(sData.autoApproveMaxAmount ?? 500);
+    const eligibleForAutoCredit =
+      autoApproveEnabled && d.amount <= autoApproveMaxAmount && cleanRef.length >= 5;
+
+    if (eligibleForAutoCredit) {
+      try {
+        const creditRes = await submitAndAutoCreditPaymentProof({
+          userId: req.authUser!.uid,
+          userEmail: String(req.authUser!.email || ''),
+          method: d.method,
+          amount: roundCurrency(d.amount, 2),
+          referenceId: cleanRef,
+          note: d.note || 'Instant wallet top-up.',
+          screenshotLabel: d.screenshotLabel,
+          screenshotPreviewUrl: d.screenshotPreviewUrl || '',
+          reviewedBy: 'Auto-Verified Deposit',
+          reason: `Instant wallet credit verified (${cleanRef})`,
+        });
+        res.status(201).json({
+          ok: true,
+          proofId: creditRes.proofId,
+          transactionId: creditRes.transactionId,
+          status: 'Approved',
+          autoApproved: true,
+          amountCredited: creditRes.amountCredited,
+          newBalance: creditRes.balanceAfter,
+        });
+        return;
+      } catch (autoErr) {
+        if ((autoErr as { statusCode?: number })?.statusCode === 409) {
+          res.status(409).json({ error: (autoErr as Error).message });
+          return;
+        }
+        throw autoErr;
+      }
+    }
+
     const proofRef = adminDb.collection('paymentProofs').doc();
     await proofRef.set({
       id: proofRef.id,
@@ -387,7 +456,7 @@ apiRouter.post('/payments/proof', requireActiveUser, async (req: AuthenticatedRe
       userEmail: String(req.authUser!.email || ''),
       method: d.method,
       amount: roundCurrency(d.amount, 2),
-      referenceId: d.referenceId,
+      referenceId: cleanRef,
       note: d.note || 'Manual wallet top-up proof.',
       screenshotLabel: d.screenshotLabel,
       screenshotPreviewUrl: d.screenshotPreviewUrl || '',
@@ -395,7 +464,12 @@ apiRouter.post('/payments/proof', requireActiveUser, async (req: AuthenticatedRe
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     });
-    res.status(201).json({ ok: true, proofId: proofRef.id });
+    res.status(201).json({
+      ok: true,
+      proofId: proofRef.id,
+      status: 'Pending',
+      autoApproved: false,
+    });
   } catch (err) {
     handleServerError(res, err, 'Failed to submit payment proof.');
   }
@@ -1013,14 +1087,19 @@ apiRouter.post('/admin/providers/:id/services/fetch', requirePermission('manageP
       return;
     }
     const prov = snap.data()!;
-    const upstreamServices = await executeProviderCall({
+    const rawKey = decryptSecret(String(prov.apiKeyEncrypted || ''));
+    const started = Date.now();
+    const probed = await getServicesWithEndpointProbe(String(prov.apiUrl), rawKey);
+    const upstreamServices = probed.services;
+
+    await logProviderApiCall({
       providerId: snap.id,
       providerName: String(prov.name),
-      apiUrl: String(prov.apiUrl),
-      apiKeyEncrypted: String(prov.apiKeyEncrypted || ''),
       action: 'services',
-      run: (adapter) => adapter.getServices(),
-    });
+      status: 'success',
+      latencyMs: Date.now() - started,
+      secretKeys: [rawKey],
+    }).catch(() => {});
 
     const importedSnap = await adminDb
       .collection('services')
@@ -1078,14 +1157,23 @@ apiRouter.post('/admin/providers/:id/services/fetch', requirePermission('manageP
     if (batchOps > 0) {
       await batch.commit();
     }
-    await ref.update({
+    const providerUpdate: Record<string, unknown> = {
       status: 'Connected',
       lastError: '',
       lastSyncedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
-    });
+    };
+    if (probed.suggestedApiUrl) {
+      providerUpdate.apiUrl = probed.suggestedApiUrl;
+    }
+    await ref.update(providerUpdate);
 
-    res.json({ services: resultList, total: upstreamServices.length });
+    res.json({
+      services: resultList,
+      total: upstreamServices.length,
+      resolvedApiUrl: probed.resolvedApiUrl,
+      suggestedApiUrl: probed.suggestedApiUrl,
+    });
   } catch (err) {
     handleServerError(res, err, 'Failed to fetch upstream service catalog.');
   }
@@ -1273,8 +1361,8 @@ apiRouter.post('/provider-gateway/services', requirePermission('manageProviders'
     }
 
     rawKey = decryptSecret(apiKeyEncrypted);
-    const adapter = new SmmV2Adapter(normUrl.url, rawKey);
-    const upstreamServices = await adapter.getServices();
+    const probed = await getServicesWithEndpointProbe(normUrl.url, rawKey);
+    const upstreamServices = probed.services;
 
     const resultList = upstreamServices.slice(0, 10000).map((svc) => ({
       id: `${providerId || 'prov'}_${svc.providerServiceId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128),
@@ -1304,9 +1392,25 @@ apiRouter.post('/provider-gateway/services', requirePermission('manageProviders'
         latencyMs: Date.now() - started,
         secretKeys: [rawKey],
       }).catch(() => {});
+      if (probed.suggestedApiUrl) {
+        await adminDb
+          .collection('providers')
+          .doc(providerId)
+          .update({
+            apiUrl: probed.suggestedApiUrl,
+            updatedAt: FieldValue.serverTimestamp(),
+          })
+          .catch(() => {});
+      }
     }
 
-    res.json({ ok: true, services: resultList, total: upstreamServices.length });
+    res.json({
+      ok: true,
+      services: resultList,
+      total: upstreamServices.length,
+      resolvedApiUrl: probed.resolvedApiUrl,
+      suggestedApiUrl: probed.suggestedApiUrl,
+    });
   } catch (err) {
     const safeMsg = redactApiKeyFromText(
       err instanceof Error ? err.message : 'Failed to fetch upstream service catalog.',
@@ -1969,7 +2073,7 @@ apiRouter.post('/admin/services/seed', requirePermission('manageServices'), asyn
         providerId: 'seed_local',
         providerName: s.providerName,
         providerServiceId: String(s.id),
-        isManual: false,
+        isManual: true,
         category: s.category,
         serviceType: s.serviceType,
         name: s.name,

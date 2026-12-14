@@ -224,7 +224,8 @@ export class SmmV2Adapter implements ProviderAdapter {
   private async sendSingleRequest<T>(
     params: Record<string, string | number | undefined>,
     mode: 'form' | 'multipart' | 'json' | 'get',
-    timeoutMs: number
+    timeoutMs: number,
+    keyParamName: 'key' | 'api_key' | 'apikey' | 'bearer' = 'key'
   ): Promise<{ data: T; rawText: string; latencyMs: number; httpStatus: number }> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -237,6 +238,9 @@ export class SmmV2Adapter implements ProviderAdapter {
       'Accept-Language': 'en-US,en;q=0.9',
       'Cache-Control': 'no-cache',
     };
+    if (keyParamName === 'bearer') {
+      baseHeaders['Authorization'] = `Bearer ${this.apiKey}`;
+    }
 
     try {
       let targetUrl = await assertUrlSafeForOutboundFetch(this.apiUrl, this.allowLocalhostForTests);
@@ -245,7 +249,9 @@ export class SmmV2Adapter implements ProviderAdapter {
 
       if (mode === 'form') {
         const form = new URLSearchParams();
-        form.set('key', this.apiKey);
+        if (keyParamName !== 'bearer') {
+          form.set(keyParamName, this.apiKey);
+        }
         for (const [k, v] of Object.entries(params)) {
           if (v !== undefined && v !== null) {
             form.set(k, String(v));
@@ -255,7 +261,9 @@ export class SmmV2Adapter implements ProviderAdapter {
         body = form.toString();
       } else if (mode === 'multipart') {
         const fd = new FormData();
-        fd.append('key', this.apiKey);
+        if (keyParamName !== 'bearer') {
+          fd.append(keyParamName, this.apiKey);
+        }
         for (const [k, v] of Object.entries(params)) {
           if (v !== undefined && v !== null) {
             fd.append(k, String(v));
@@ -263,7 +271,7 @@ export class SmmV2Adapter implements ProviderAdapter {
         }
         body = fd;
       } else if (mode === 'json') {
-        const jsonObj: Record<string, string | number> = { key: this.apiKey };
+        const jsonObj: Record<string, string | number> = keyParamName === 'bearer' ? {} : { [keyParamName]: this.apiKey };
         for (const [k, v] of Object.entries(params)) {
           if (v !== undefined && v !== null) {
             jsonObj[k] = v;
@@ -274,7 +282,9 @@ export class SmmV2Adapter implements ProviderAdapter {
       } else {
         method = 'GET';
         const u = new URL(targetUrl);
-        u.searchParams.set('key', this.apiKey);
+        if (keyParamName !== 'bearer') {
+          u.searchParams.set(keyParamName, this.apiKey);
+        }
         for (const [k, v] of Object.entries(params)) {
           if (v !== undefined && v !== null) {
             u.searchParams.set(k, String(v));
@@ -367,10 +377,22 @@ export class SmmV2Adapter implements ProviderAdapter {
     for (let idx = 0; idx < modes.length; idx += 1) {
       const mode = modes[idx];
       try {
-        const res = await this.sendSingleRequest<T>(params, mode, timeoutMs);
+        const res = await this.sendSingleRequest<T>(params, mode, timeoutMs, 'key');
         return { data: res.data, rawText: res.rawText, latencyMs: res.latencyMs };
       } catch (err) {
         lastErr = err;
+        const msg = err instanceof Error ? err.message : '';
+        if (/missing key|key is required|api key is required|missing api_key|api_key is required/i.test(msg)) {
+          for (const altKey of ['api_key', 'apikey', 'bearer'] as const) {
+            try {
+              const altRes = await this.sendSingleRequest<T>(params, mode, timeoutMs, altKey);
+              return { data: altRes.data, rawText: altRes.rawText, latencyMs: altRes.latencyMs };
+            } catch {
+              // continue trying alternate auth parameter
+            }
+          }
+        }
+
         const isLast = idx === modes.length - 1;
         if (isLast) break;
 
@@ -379,7 +401,6 @@ export class SmmV2Adapter implements ProviderAdapter {
           err instanceof UpstreamHtmlResponseError
             ? err.httpStatus
             : ((err as { httpStatus?: number })?.httpStatus ?? 0);
-        const msg = err instanceof Error ? err.message : '';
 
         // If a webpage HTML (200 OK landing/login page) came back, switching content-type won't turn /login into /api/v2
         if (err instanceof UpstreamHtmlResponseError && status < 400) {
@@ -494,11 +515,21 @@ function buildProbeCandidateUrls(normalizedUrl: string): string[] {
     }
   }
 
-  for (const candidatePath of ['/api/v2', '/api/v1', '/api', '/v2/api', '/api/v2/']) {
+  for (const candidatePath of [
+    '/api/v2',
+    '/api/v1',
+    '/api',
+    '/api.php',
+    '/api/v2.php',
+    '/v2/api',
+    '/api/v2/',
+    '/api/v1/',
+    '/reseller/api/v2',
+  ]) {
     add(`${parsed.origin}${candidatePath}`);
   }
 
-  return candidates.slice(0, 6);
+  return candidates.slice(0, 8);
 }
 
 function isWorthProbingEndpoint(err: unknown): boolean {
@@ -512,11 +543,12 @@ function isWorthProbingEndpoint(err: unknown): boolean {
   return /non-JSON response|empty response|not found|404/i.test(msg);
 }
 
-export async function testBalanceWithEndpointProbe(
+async function runWithEndpointProbe<T>(
   apiUrl: string,
   apiKey: string,
+  runner: (adapter: SmmV2Adapter) => Promise<T>,
   options?: AdapterOptions
-): Promise<UpstreamBalanceResult & { resolvedApiUrl: string; suggestedApiUrl?: string }> {
+): Promise<{ result: T; resolvedApiUrl: string; suggestedApiUrl?: string }> {
   const norm = normalizeProviderUrl(apiUrl, options);
   if (!norm.ok || !norm.url) {
     throw new Error(norm.error || 'Invalid provider API URL.');
@@ -524,8 +556,8 @@ export async function testBalanceWithEndpointProbe(
 
   const primaryAdapter = new SmmV2Adapter(norm.url, apiKey, options);
   try {
-    const bal = await primaryAdapter.getBalance();
-    return { ...bal, resolvedApiUrl: norm.url };
+    const result = await runner(primaryAdapter);
+    return { result, resolvedApiUrl: norm.url };
   } catch (err) {
     if (err instanceof UpstreamHtmlResponseError && err.isCloudflare) {
       throw new Error(
@@ -541,9 +573,9 @@ export async function testBalanceWithEndpointProbe(
       for (const candidateUrl of candidates) {
         try {
           const candidateAdapter = new SmmV2Adapter(candidateUrl, apiKey, options);
-          const bal = await candidateAdapter.getBalance();
+          const result = await runner(candidateAdapter);
           return {
-            ...bal,
+            result,
             resolvedApiUrl: candidateUrl,
             suggestedApiUrl: candidateUrl,
           };
@@ -573,6 +605,34 @@ export async function testBalanceWithEndpointProbe(
     }
     throw err;
   }
+}
+
+export async function testBalanceWithEndpointProbe(
+  apiUrl: string,
+  apiKey: string,
+  options?: AdapterOptions
+): Promise<UpstreamBalanceResult & { resolvedApiUrl: string; suggestedApiUrl?: string }> {
+  const { result, resolvedApiUrl, suggestedApiUrl } = await runWithEndpointProbe(
+    apiUrl,
+    apiKey,
+    (adapter) => adapter.getBalance(),
+    options
+  );
+  return { ...result, resolvedApiUrl, suggestedApiUrl };
+}
+
+export async function getServicesWithEndpointProbe(
+  apiUrl: string,
+  apiKey: string,
+  options?: AdapterOptions
+): Promise<{ services: UpstreamServiceItem[]; resolvedApiUrl: string; suggestedApiUrl?: string }> {
+  const { result, resolvedApiUrl, suggestedApiUrl } = await runWithEndpointProbe(
+    apiUrl,
+    apiKey,
+    (adapter) => adapter.getServices(),
+    options
+  );
+  return { services: result, resolvedApiUrl, suggestedApiUrl };
 }
 
 export function createProviderAdapter(

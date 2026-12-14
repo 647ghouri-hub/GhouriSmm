@@ -36,7 +36,7 @@ export function TransactionsPage() {
     {
       key: 'date',
       header: 'Timestamp',
-      render: (t) => <span className="font-mono text-xs text-[var(--text-muted)] whitespace-nowrap">{t.date}</span>,
+      render: (t) => <span className="font-mono text-xs text-[var(--text-muted)] tabular-nums whitespace-nowrap">{t.date}</span>,
     },
     {
       key: 'type',

@@ -255,9 +255,10 @@ export function AdminDashboard() {
         ))}
       </div>
 
-      {/* Recharts Revenue & Order Volume Analytics */}
+      {/* Recharts Revenue, Deposits & Order Volume Analytics */}
       <AdminAnalyticsChart
         orders={orders}
+        paymentProofs={paymentProofs}
         currency={siteSettings.currency}
         currencySymbol={siteSettings.currencySymbol}
       />

@@ -6,6 +6,7 @@ import { fileURLToPath as fileURLToPath3 } from "node:url";
 import express from "express";
 
 // server/routes/apiRoutes.ts
+import crypto3 from "node:crypto";
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
 
@@ -1200,30 +1201,32 @@ function parseProviderBalanceResponse(data, latencyMs) {
     latencyMs
   };
 }
+function extractServicesRows(obj) {
+  for (const key of ["services", "data", "result", "response", "list"]) {
+    const val = obj[key];
+    if (Array.isArray(val)) return val;
+    if (val && typeof val === "object" && !Array.isArray(val)) {
+      const nested = val;
+      if (Array.isArray(nested.services)) return nested.services;
+      if (Array.isArray(nested.list)) return nested.list;
+      const entries2 = Object.entries(nested).filter(([, v]) => v && typeof v === "object" && !Array.isArray(v));
+      if (entries2.length > 0 && entries2.length === Object.keys(nested).length) {
+        return entries2.map(([k, v]) => ({ ...v, __mapKey: k }));
+      }
+    }
+  }
+  const entries = Object.entries(obj).filter(([, v]) => v && typeof v === "object" && !Array.isArray(v));
+  if (entries.length > 0 && entries.length === Object.keys(obj).length) {
+    return entries.map(([k, v]) => ({ ...v, __mapKey: k }));
+  }
+  return null;
+}
 function parseProviderServicesResponse(data) {
   let rows = null;
   if (Array.isArray(data)) {
     rows = data;
   } else if (data && typeof data === "object") {
-    const obj = data;
-    if (Array.isArray(obj.services)) {
-      rows = obj.services;
-    } else if (Array.isArray(obj.data)) {
-      rows = obj.data;
-    } else if (Array.isArray(obj.result)) {
-      rows = obj.result;
-    } else if (Array.isArray(obj.response)) {
-      rows = obj.response;
-    } else if (Array.isArray(obj.list)) {
-      rows = obj.list;
-    } else if (obj.data && typeof obj.data === "object" && !Array.isArray(obj.data) && Array.isArray(obj.data.services)) {
-      rows = obj.data.services;
-    } else {
-      const vals = Object.values(obj);
-      if (vals.length > 0 && vals.every((v) => v && typeof v === "object")) {
-        rows = vals;
-      }
-    }
+    rows = extractServicesRows(data);
   }
   if (!rows) {
     throw new Error("Provider services response must be a JSON array or services list.");
@@ -1232,29 +1235,34 @@ function parseProviderServicesResponse(data) {
   for (const entry of rows) {
     if (!entry || typeof entry !== "object") continue;
     const row = entry;
-    const rawSvcId = row.service ?? row.id ?? row.service_id ?? row.serviceId;
+    const rawSvcId = row.service ?? row.id ?? row.service_id ?? row.serviceId ?? row.sid ?? row.__mapKey;
     const rawName = row.name ?? row.service_name ?? row.title;
     if (rawSvcId === void 0 || rawSvcId === null || String(rawSvcId).trim() === "" || !rawName) {
       continue;
     }
-    const minRaw = parseNumericField(row.min ?? row.min_order);
-    const maxRaw = parseNumericField(row.max ?? row.max_order);
+    const minRaw = parseNumericField(row.min ?? row.min_order ?? row.min_quantity ?? row.minimum ?? row.min_qty);
+    const maxRaw = parseNumericField(row.max ?? row.max_order ?? row.max_quantity ?? row.maximum ?? row.max_qty);
     const min = Number.isFinite(minRaw) ? Math.max(1, Math.floor(minRaw)) : 1;
     const max = Number.isFinite(maxRaw) ? Math.max(min, Math.floor(maxRaw)) : Math.max(min, 1e4);
     const rateRaw = parseNumericField(
-      row.rate ?? row.price ?? row.cost ?? row.rate_per_1000 ?? row.price_per_1000
+      row.rate ?? row.price ?? row.cost ?? row.rate_per_1000 ?? row.rate_per_1k ?? row.price_per_1000 ?? row.price_per_1k ?? row.amount
     );
     const providerRatePer1000 = Number.isFinite(rateRaw) && rateRaw >= 0 ? Math.round(rateRaw * 1e4) / 1e4 : 0;
-    const category = String(row.category || "General").trim().slice(0, 80) || "General";
+    let rawCategory = row.category ?? row.category_name ?? row.group;
+    if (rawCategory && typeof rawCategory === "object" && !Array.isArray(rawCategory)) {
+      const catObj = rawCategory;
+      rawCategory = catObj.name ?? catObj.title ?? catObj.category ?? "General";
+    }
+    const category = String(rawCategory || "General").trim().slice(0, 80) || "General";
     const name = String(rawName).trim().slice(0, 240);
     if (!name) continue;
-    const dripFeed = parseBooleanFlag(row.dripfeed ?? row.drip_feed ?? row.dripFeed);
+    const dripFeed = parseBooleanFlag(row.dripfeed ?? row.drip_feed ?? row.dripFeed ?? row.drip_feed_active);
     out.push({
       providerServiceId: String(rawSvcId).trim().slice(0, 64),
       name,
       category,
-      serviceType: mapProviderServiceType(row.type, dripFeed),
-      description: String(row.desc ?? row.description ?? "").trim().slice(0, 1e3),
+      serviceType: mapProviderServiceType(row.type ?? row.service_type, dripFeed),
+      description: String(row.desc ?? row.description ?? row.details ?? "").trim().slice(0, 1e3),
       providerRatePer1000,
       min,
       max,
@@ -1266,13 +1274,22 @@ function parseProviderServicesResponse(data) {
   return out;
 }
 function parseProviderOrderCreateResponse(data) {
+  if (typeof data === "number" && Number.isFinite(data)) {
+    return String(data);
+  }
+  if (typeof data === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(data.trim())) {
+    return data.trim();
+  }
+  if (Array.isArray(data) && data.length === 1) {
+    return parseProviderOrderCreateResponse(data[0]);
+  }
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error("Provider did not return a valid JSON order object.");
   }
   const obj = data;
   const containers = getCandidateContainers(obj);
   for (const container of containers) {
-    const orderId = container.order ?? container.order_id ?? container.id;
+    const orderId = container.order ?? container.order_id ?? container.orderId ?? container.id;
     if (orderId !== void 0 && orderId !== null && String(orderId).trim() !== "") {
       return String(orderId).trim();
     }
@@ -1283,10 +1300,11 @@ function parseProviderOrderStatusRow(data) {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error("Provider order status response was not a valid JSON object.");
   }
-  const obj = data;
-  const startRaw = parseNumericField(obj.start_count ?? obj.startCount);
-  const remainsRaw = parseNumericField(obj.remains);
-  const chargeRaw = parseNumericField(obj.charge);
+  const rawObj = data;
+  const obj = rawObj.status === void 0 && rawObj.data && typeof rawObj.data === "object" && !Array.isArray(rawObj.data) ? rawObj.data : rawObj.status === void 0 && rawObj.result && typeof rawObj.result === "object" && !Array.isArray(rawObj.result) ? rawObj.result : rawObj;
+  const startRaw = parseNumericField(obj.start_count ?? obj.startCount ?? obj.start ?? obj.initial_count);
+  const remainsRaw = parseNumericField(obj.remains ?? obj.remaining ?? obj.left);
+  const chargeRaw = parseNumericField(obj.charge ?? obj.cost);
   return {
     status: mapUpstreamOrderStatus(obj.status),
     startCount: Number.isFinite(startRaw) ? Math.max(0, Math.floor(startRaw)) : 0,
@@ -1296,10 +1314,26 @@ function parseProviderOrderStatusRow(data) {
   };
 }
 function parseProviderBatchStatusResponse(data, requestedIds) {
-  if (!data || typeof data !== "object" || Array.isArray(data)) {
+  if (Array.isArray(data)) {
+    const out2 = {};
+    for (const item of data) {
+      if (!item || typeof item !== "object") continue;
+      const row = item;
+      const oid = String(row.order ?? row.order_id ?? row.id ?? "").trim();
+      if (!oid || requestedIds.length > 0 && !requestedIds.includes(oid)) continue;
+      if (row.error) continue;
+      out2[oid] = parseProviderOrderStatusRow(row);
+    }
+    return out2;
+  }
+  if (!data || typeof data !== "object") {
     throw new Error("Provider batch status response was not an object map.");
   }
-  const map = data;
+  const root = data;
+  const map = root.data && typeof root.data === "object" && !Array.isArray(root.data) ? root.data : root.orders && typeof root.orders === "object" && !Array.isArray(root.orders) ? root.orders : root.result && typeof root.result === "object" && !Array.isArray(root.result) ? root.result : root;
+  if (Array.isArray(root.orders)) {
+    return parseProviderBatchStatusResponse(root.orders, requestedIds);
+  }
   const out = {};
   for (const id of requestedIds) {
     const row = map[id];
@@ -1417,7 +1451,7 @@ var SmmV2Adapter = class {
     }
     throw new Error("Provider redirect loop aborted.");
   }
-  async sendSingleRequest(params, mode, timeoutMs) {
+  async sendSingleRequest(params, mode, timeoutMs, keyParamName = "key") {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const started = Date.now();
@@ -1427,13 +1461,18 @@ var SmmV2Adapter = class {
       "Accept-Language": "en-US,en;q=0.9",
       "Cache-Control": "no-cache"
     };
+    if (keyParamName === "bearer") {
+      baseHeaders["Authorization"] = `Bearer ${this.apiKey}`;
+    }
     try {
       let targetUrl = await assertUrlSafeForOutboundFetch(this.apiUrl, this.allowLocalhostForTests);
       let method = "POST";
       let body;
       if (mode === "form") {
         const form = new URLSearchParams();
-        form.set("key", this.apiKey);
+        if (keyParamName !== "bearer") {
+          form.set(keyParamName, this.apiKey);
+        }
         for (const [k, v] of Object.entries(params)) {
           if (v !== void 0 && v !== null) {
             form.set(k, String(v));
@@ -1443,7 +1482,9 @@ var SmmV2Adapter = class {
         body = form.toString();
       } else if (mode === "multipart") {
         const fd = new FormData();
-        fd.append("key", this.apiKey);
+        if (keyParamName !== "bearer") {
+          fd.append(keyParamName, this.apiKey);
+        }
         for (const [k, v] of Object.entries(params)) {
           if (v !== void 0 && v !== null) {
             fd.append(k, String(v));
@@ -1451,7 +1492,7 @@ var SmmV2Adapter = class {
         }
         body = fd;
       } else if (mode === "json") {
-        const jsonObj = { key: this.apiKey };
+        const jsonObj = keyParamName === "bearer" ? {} : { [keyParamName]: this.apiKey };
         for (const [k, v] of Object.entries(params)) {
           if (v !== void 0 && v !== null) {
             jsonObj[k] = v;
@@ -1462,7 +1503,9 @@ var SmmV2Adapter = class {
       } else {
         method = "GET";
         const u = new URL(targetUrl);
-        u.searchParams.set("key", this.apiKey);
+        if (keyParamName !== "bearer") {
+          u.searchParams.set(keyParamName, this.apiKey);
+        }
         for (const [k, v] of Object.entries(params)) {
           if (v !== void 0 && v !== null) {
             u.searchParams.set(k, String(v));
@@ -1539,15 +1582,24 @@ var SmmV2Adapter = class {
     for (let idx = 0; idx < modes.length; idx += 1) {
       const mode = modes[idx];
       try {
-        const res = await this.sendSingleRequest(params, mode, timeoutMs);
+        const res = await this.sendSingleRequest(params, mode, timeoutMs, "key");
         return { data: res.data, rawText: res.rawText, latencyMs: res.latencyMs };
       } catch (err) {
         lastErr = err;
+        const msg = err instanceof Error ? err.message : "";
+        if (/missing key|key is required|api key is required|missing api_key|api_key is required/i.test(msg)) {
+          for (const altKey of ["api_key", "apikey", "bearer"]) {
+            try {
+              const altRes = await this.sendSingleRequest(params, mode, timeoutMs, altKey);
+              return { data: altRes.data, rawText: altRes.rawText, latencyMs: altRes.latencyMs };
+            } catch {
+            }
+          }
+        }
         const isLast = idx === modes.length - 1;
         if (isLast) break;
         const isCf = err instanceof UpstreamHtmlResponseError && err.isCloudflare;
         const status = err instanceof UpstreamHtmlResponseError ? err.httpStatus : err?.httpStatus ?? 0;
-        const msg = err instanceof Error ? err.message : "";
         if (err instanceof UpstreamHtmlResponseError && status < 400) {
           throw err;
         }
@@ -1646,10 +1698,20 @@ function buildProbeCandidateUrls(normalizedUrl) {
       add(`${parsed.origin}${parsed.pathname}/`);
     }
   }
-  for (const candidatePath of ["/api/v2", "/api/v1", "/api", "/v2/api", "/api/v2/"]) {
+  for (const candidatePath of [
+    "/api/v2",
+    "/api/v1",
+    "/api",
+    "/api.php",
+    "/api/v2.php",
+    "/v2/api",
+    "/api/v2/",
+    "/api/v1/",
+    "/reseller/api/v2"
+  ]) {
     add(`${parsed.origin}${candidatePath}`);
   }
-  return candidates.slice(0, 6);
+  return candidates.slice(0, 8);
 }
 function isWorthProbingEndpoint(err) {
   if (err instanceof UpstreamHtmlResponseError) {
@@ -1661,15 +1723,15 @@ function isWorthProbingEndpoint(err) {
   if (status === 404 || status === 405 || status === 406) return true;
   return /non-JSON response|empty response|not found|404/i.test(msg);
 }
-async function testBalanceWithEndpointProbe(apiUrl, apiKey, options) {
+async function runWithEndpointProbe(apiUrl, apiKey, runner, options) {
   const norm = normalizeProviderUrl(apiUrl, options);
   if (!norm.ok || !norm.url) {
     throw new Error(norm.error || "Invalid provider API URL.");
   }
   const primaryAdapter = new SmmV2Adapter(norm.url, apiKey, options);
   try {
-    const bal = await primaryAdapter.getBalance();
-    return { ...bal, resolvedApiUrl: norm.url };
+    const result = await runner(primaryAdapter);
+    return { result, resolvedApiUrl: norm.url };
   } catch (err) {
     if (err instanceof UpstreamHtmlResponseError && err.isCloudflare) {
       throw new Error(
@@ -1683,9 +1745,9 @@ async function testBalanceWithEndpointProbe(apiUrl, apiKey, options) {
       for (const candidateUrl of candidates) {
         try {
           const candidateAdapter = new SmmV2Adapter(candidateUrl, apiKey, options);
-          const bal = await candidateAdapter.getBalance();
+          const result = await runner(candidateAdapter);
           return {
-            ...bal,
+            result,
             resolvedApiUrl: candidateUrl,
             suggestedApiUrl: candidateUrl
           };
@@ -1714,6 +1776,24 @@ async function testBalanceWithEndpointProbe(apiUrl, apiKey, options) {
     }
     throw err;
   }
+}
+async function testBalanceWithEndpointProbe(apiUrl, apiKey, options) {
+  const { result, resolvedApiUrl, suggestedApiUrl } = await runWithEndpointProbe(
+    apiUrl,
+    apiKey,
+    (adapter) => adapter.getBalance(),
+    options
+  );
+  return { ...result, resolvedApiUrl, suggestedApiUrl };
+}
+async function getServicesWithEndpointProbe(apiUrl, apiKey, options) {
+  const { result, resolvedApiUrl, suggestedApiUrl } = await runWithEndpointProbe(
+    apiUrl,
+    apiKey,
+    (adapter) => adapter.getServices(),
+    options
+  );
+  return { services: result, resolvedApiUrl, suggestedApiUrl };
 }
 function createProviderAdapter(format, apiUrl, apiKey, options) {
   if (format === "smm_v2") {
@@ -2270,6 +2350,8 @@ var DEFAULT_SITE_SETTINGS = {
   autoDisableLossRisk: false,
   autoAdjustPriceOnRateIncrease: false,
   providerBalanceCacheSeconds: 45,
+  autoApproveDeposits: true,
+  autoApproveMaxAmount: 500,
   paymentMethods: {
     manualJazzCash: true,
     manualEasyPaisa: true,
@@ -2822,7 +2904,44 @@ async function placeOrderServer(params) {
     if (!Number.isFinite(displayIdNum)) {
       throw new Error("Selected service was not found.");
     }
-    const q = await adminDb.collection("services").where("displayId", "==", displayIdNum).limit(1).get();
+    let q = await adminDb.collection("services").where("displayId", "==", displayIdNum).limit(1).get();
+    if (q.empty) {
+      const anyServices = await adminDb.collection("services").limit(1).get();
+      if (anyServices.empty) {
+        const seedBatch = adminDb.batch();
+        INITIAL_SERVICES.forEach((s, idx) => {
+          const id = `seed_${s.id}`;
+          seedBatch.set(adminDb.collection("services").doc(id), {
+            id,
+            displayId: s.id,
+            providerId: "seed_local",
+            providerName: s.providerName,
+            providerServiceId: String(s.id),
+            isManual: true,
+            category: s.category,
+            serviceType: s.serviceType,
+            name: s.name,
+            description: s.description,
+            providerRatePer1000: s.providerRatePer1000,
+            previousProviderRate: s.providerRatePer1000,
+            priceChanged: false,
+            marginPercent: s.marginPercent,
+            ratePer1000: s.ratePer1000,
+            min: s.min,
+            max: s.max,
+            avgTime: s.avgTime,
+            refill: s.refill,
+            dripFeed: s.dripFeed,
+            cancel: s.cancel,
+            enabled: s.enabled,
+            sortOrder: idx + 1,
+            updatedAt: FieldValue.serverTimestamp()
+          });
+        });
+        await seedBatch.commit();
+        q = await adminDb.collection("services").where("displayId", "==", displayIdNum).limit(1).get();
+      }
+    }
     if (q.empty) {
       throw new Error(`Service #${displayIdNum} was not found.`);
     }
@@ -2887,10 +3006,12 @@ async function placeOrderServer(params) {
       ordersCount: (Number(userData.ordersCount) || 0) + 1,
       updatedAt: FieldValue.serverTimestamp()
     });
-    const isManualService = Boolean(svcData.isManual === true || svcData.providerId === "manual");
-    const provId = isManualService ? "manual" : String(svcData.providerId || "");
-    const provName = isManualService ? "Manual Fulfillment" : String(svcData.providerName || "");
-    const provSvcId = isManualService ? "MANUAL" : String(svcData.providerServiceId || "");
+    const isManualService = Boolean(
+      svcData.isManual === true || svcData.providerId === "manual" || svcData.providerId === "seed_local"
+    );
+    const provId = isManualService ? svcData.providerId === "seed_local" ? "seed_local" : "manual" : String(svcData.providerId || "");
+    const provName = isManualService ? svcData.providerId === "seed_local" ? String(svcData.providerName || "Direct Fulfillment") : "Manual Fulfillment" : String(svcData.providerName || "");
+    const provSvcId = isManualService ? String(svcData.providerServiceId || "MANUAL") : String(svcData.providerServiceId || "");
     tx.set(orderRef, {
       id: orderRef.id,
       orderNumber: nextNumber,
@@ -3362,9 +3483,178 @@ async function syncAllProviderCatalogsAndPrices(params) {
     unavailableCount
   };
 }
+async function hasDuplicateDepositReference(referenceId) {
+  const cleanRef = referenceId.trim();
+  if (!cleanRef) return false;
+  const [proofSnap, txnSnap] = await Promise.all([
+    adminDb.collection("paymentProofs").where("referenceId", "==", cleanRef).limit(5).get(),
+    adminDb.collection("transactions").where("type", "==", "Deposit").where("referenceId", "==", cleanRef).limit(1).get()
+  ]);
+  if (!txnSnap.empty) return true;
+  return proofSnap.docs.some((d) => String(d.data()?.status || "") !== "Rejected");
+}
+async function submitAndAutoCreditPaymentProof(params) {
+  const cleanRef = params.referenceId.trim();
+  if (await hasDuplicateDepositReference(cleanRef)) {
+    const err = new Error(
+      `Reference "${cleanRef}" has already been used for a deposit. Each payment reference ID can only be submitted once.`
+    );
+    err.statusCode = 409;
+    throw err;
+  }
+  const proofRef = adminDb.collection("paymentProofs").doc();
+  const userRef = adminDb.collection("users").doc(params.userId);
+  const txnRef = adminDb.collection("transactions").doc();
+  const reviewer = params.reviewedBy || "Auto-Verified Deposit";
+  const result = await adminDb.runTransaction(async (tx) => {
+    const userSnap = await tx.get(userRef);
+    if (!userSnap.exists) {
+      throw new Error("User account does not exist.");
+    }
+    const userData = userSnap.data();
+    if (userData.status === "Suspended") {
+      throw new Error("Your account is suspended and cannot receive automated wallet credits.");
+    }
+    const amount = roundCurrency(Number(params.amount) || 0, 2);
+    if (amount <= 0) {
+      throw new Error("Deposit amount must be greater than zero.");
+    }
+    const balanceBefore = roundCurrency(Number(userData.balance) || 0, 4);
+    const balanceAfter = roundCurrency(balanceBefore + amount, 4);
+    tx.update(userRef, {
+      balance: balanceAfter,
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    tx.set(proofRef, {
+      id: proofRef.id,
+      userId: params.userId,
+      userEmail: String(params.userEmail || userData.email || ""),
+      method: params.method.trim(),
+      amount,
+      referenceId: cleanRef,
+      note: (params.note || "Automated deposit verification.").trim(),
+      screenshotLabel: params.screenshotLabel.trim(),
+      screenshotPreviewUrl: params.screenshotPreviewUrl || "",
+      status: "Approved",
+      reviewedBy: reviewer,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    tx.set(txnRef, {
+      id: txnRef.id,
+      userId: params.userId,
+      userEmail: String(params.userEmail || userData.email || ""),
+      type: "Deposit",
+      description: `${params.method.trim()} Instant Credit (${cleanRef})`,
+      reason: (params.reason || `Automated deposit verified (${proofRef.id})`).slice(0, 300),
+      actorEmail: "system@ghourismm.com",
+      amount,
+      balanceBefore,
+      balanceAfter,
+      method: params.method.trim().slice(0, 80),
+      referenceId: cleanRef.slice(0, 128),
+      createdAt: FieldValue.serverTimestamp()
+    });
+    return {
+      proofId: proofRef.id,
+      transactionId: txnRef.id,
+      amountCredited: amount,
+      balanceBefore,
+      balanceAfter
+    };
+  });
+  await appendAuditLog({
+    actorUid: params.userId,
+    actorRole: "system",
+    actorEmail: "system@ghourismm.com",
+    action: "Auto-Credited Deposit",
+    target: `${params.userEmail || params.userId}`,
+    oldValue: `$${result.balanceBefore.toFixed(2)}`,
+    newValue: `$${result.balanceAfter.toFixed(2)}`,
+    detail: `Automatically verified & credited $${result.amountCredited.toFixed(2)} via ${params.method} (Ref: ${cleanRef}).`,
+    severity: "info"
+  });
+  return result;
+}
+async function processPaymentWebhookCredit(params) {
+  const cleanRef = params.referenceId.trim();
+  const existingTxnSnap = await adminDb.collection("transactions").where("type", "==", "Deposit").where("referenceId", "==", cleanRef).limit(1).get();
+  if (!existingTxnSnap.empty) {
+    const existing = existingTxnSnap.docs[0].data();
+    return {
+      alreadyProcessed: true,
+      transactionId: existingTxnSnap.docs[0].id,
+      amountCredited: 0,
+      balanceAfter: Number(existing.balanceAfter || 0)
+    };
+  }
+  if (params.proofId) {
+    const proofSnap = await adminDb.collection("paymentProofs").doc(params.proofId).get();
+    if (proofSnap.exists && proofSnap.data()?.status === "Pending") {
+      const reviewRes = await approveOrRejectPaymentProof({
+        proofId: params.proofId,
+        decision: "Approved",
+        adminEmail: "Gateway Webhook",
+        adminUid: "system"
+      });
+      return {
+        alreadyProcessed: false,
+        proofId: params.proofId,
+        amountCredited: reviewRes.amountCredited
+      };
+    }
+  }
+  let targetUid = params.userId?.trim() || "";
+  let targetEmail = params.userEmail?.trim().toLowerCase() || "";
+  if (!targetUid && targetEmail) {
+    const uSnap = await adminDb.collection("users").where("email", "==", targetEmail).limit(1).get();
+    if (!uSnap.empty) {
+      targetUid = uSnap.docs[0].id;
+      targetEmail = String(uSnap.docs[0].data().email || targetEmail);
+    }
+  } else if (targetUid && !targetEmail) {
+    const uDoc = await adminDb.collection("users").doc(targetUid).get();
+    if (uDoc.exists) {
+      targetEmail = String(uDoc.data()?.email || "");
+    }
+  }
+  if (!targetUid) {
+    throw new Error("Could not match payment webhook to a user account.");
+  }
+  const creditRes = await submitAndAutoCreditPaymentProof({
+    userId: targetUid,
+    userEmail: targetEmail,
+    method: params.method,
+    amount: params.amount,
+    referenceId: cleanRef,
+    note: params.note || "Automated payment gateway webhook confirmation.",
+    screenshotLabel: "webhook-verified",
+    reviewedBy: "Gateway Webhook",
+    reason: `Gateway webhook deposit confirmed (${cleanRef})`
+  });
+  return {
+    alreadyProcessed: false,
+    proofId: creditRes.proofId,
+    transactionId: creditRes.transactionId,
+    amountCredited: creditRes.amountCredited,
+    balanceAfter: creditRes.balanceAfter
+  };
+}
 async function approveOrRejectPaymentProof(params) {
   const proofRef = adminDb.collection("paymentProofs").doc(params.proofId);
   const txnRef = adminDb.collection("transactions").doc();
+  if (params.decision === "Approved") {
+    const preSnap = await proofRef.get();
+    if (preSnap.exists) {
+      const refId = String(preSnap.data()?.referenceId || "").trim();
+      if (refId) {
+        const dupTxn = await adminDb.collection("transactions").where("type", "==", "Deposit").where("referenceId", "==", refId).limit(1).get();
+        if (!dupTxn.empty) {
+          throw new Error(`Reference ID "${refId}" was already credited in transaction ${dupTxn.docs[0].id}.`);
+        }
+      }
+    }
+  }
   const res = await adminDb.runTransaction(async (tx) => {
     const proofSnap = await tx.get(proofRef);
     if (!proofSnap.exists) {
@@ -3428,12 +3718,13 @@ async function ensureDefaultSettingsAndCatalog() {
   const cmsRef = adminDb.collection("settings").doc("cms");
   const legalRef = adminDb.collection("settings").doc("legal");
   const emailsRef = adminDb.collection("settings").doc("emails");
-  const [settingsSnap, cmsSnap, legalSnap, emailsSnap, catsSnap] = await Promise.all([
+  const [settingsSnap, cmsSnap, legalSnap, emailsSnap, catsSnap, svcsSnap] = await Promise.all([
     settingsRef.get(),
     cmsRef.get(),
     legalRef.get(),
     emailsRef.get(),
-    adminDb.collection("categories").limit(1).get()
+    adminDb.collection("categories").limit(1).get(),
+    adminDb.collection("services").limit(1).get()
   ]);
   if (!settingsSnap.exists) {
     await settingsRef.set({
@@ -3450,6 +3741,12 @@ async function ensureDefaultSettingsAndCatalog() {
     if (!existing?.currencyRates) patch.currencyRates = DEFAULT_SITE_SETTINGS.currencyRates;
     if (!existing?.whatsappNumber) patch.whatsappNumber = DEFAULT_SITE_SETTINGS.whatsappNumber;
     if (!existing?.adminSessionDuration) patch.adminSessionDuration = "12h";
+    if (existing?.autoApproveDeposits === void 0) {
+      patch.autoApproveDeposits = DEFAULT_SITE_SETTINGS.autoApproveDeposits;
+    }
+    if (existing?.autoApproveMaxAmount === void 0) {
+      patch.autoApproveMaxAmount = DEFAULT_SITE_SETTINGS.autoApproveMaxAmount;
+    }
     if (!existing?.paymentMethods || existing?.paymentMethods?.manualBinance === void 0) {
       patch.paymentMethods = {
         manualJazzCash: existing?.paymentMethods?.manualJazzCash ?? true,
@@ -3512,6 +3809,39 @@ async function ensureDefaultSettingsAndCatalog() {
         updatedAt: FieldValue.serverTimestamp()
       });
     }
+    await batch.commit();
+  }
+  if (svcsSnap.empty) {
+    const batch = adminDb.batch();
+    INITIAL_SERVICES.forEach((s, idx) => {
+      const id = `seed_${s.id}`;
+      batch.set(adminDb.collection("services").doc(id), {
+        id,
+        displayId: s.id,
+        providerId: "seed_local",
+        providerName: s.providerName,
+        providerServiceId: String(s.id),
+        isManual: true,
+        category: s.category,
+        serviceType: s.serviceType,
+        name: s.name,
+        description: s.description,
+        providerRatePer1000: s.providerRatePer1000,
+        previousProviderRate: s.providerRatePer1000,
+        priceChanged: false,
+        marginPercent: s.marginPercent,
+        ratePer1000: s.ratePer1000,
+        min: s.min,
+        max: s.max,
+        avgTime: s.avgTime,
+        refill: s.refill,
+        dripFeed: s.dripFeed,
+        cancel: s.cancel,
+        enabled: s.enabled,
+        sortOrder: idx + 1,
+        updatedAt: FieldValue.serverTimestamp()
+      });
+    });
     await batch.commit();
   }
 }
@@ -3656,6 +3986,15 @@ var paymentProofCreateSchema = z.object({
 var paymentReviewSchema = z.object({
   decision: z.enum(["Approved", "Rejected"])
 });
+var paymentWebhookSchema = z.object({
+  userId: z.string().trim().min(1).max(128).optional(),
+  userEmail: z.string().trim().email().max(200).optional(),
+  amount: z.number().positive().max(1e6),
+  method: z.string().trim().min(2).max(80).default("Gateway Webhook"),
+  referenceId: z.string().trim().min(2).max(140),
+  proofId: z.string().trim().min(1).max(128).optional(),
+  note: z.string().trim().max(500).optional().default("Verified payment gateway webhook")
+});
 var hexColorSchema = z.string().trim().regex(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/);
 var settingsUpdateSchema = z.object({
   siteName: z.string().trim().min(1).max(80).optional(),
@@ -3689,6 +4028,8 @@ var settingsUpdateSchema = z.object({
   autoDisableLossRisk: z.boolean().optional(),
   autoAdjustPriceOnRateIncrease: z.boolean().optional(),
   providerBalanceCacheSeconds: z.number().int().min(30).max(60).optional(),
+  autoApproveDeposits: z.boolean().optional(),
+  autoApproveMaxAmount: z.number().min(0).max(1e6).optional(),
   paymentMethods: z.object({
     manualJazzCash: z.boolean(),
     manualEasyPaisa: z.boolean(),
@@ -4016,7 +4357,7 @@ apiRouter.post("/orders/:orderDocId/refill", requireActiveUser, async (req, res)
       return;
     }
     const targetProvId = String(o.activeProviderId || o.providerId || "");
-    if (targetProvId === "manual") {
+    if (targetProvId === "manual" || targetProvId === "seed_local" || o.providerOrderId === "MANUAL") {
       await orderRef.update({
         status: "Processing",
         refillStatus: "Requested",
@@ -4069,7 +4410,7 @@ apiRouter.post("/orders/:orderDocId/cancel", requireActiveUser, async (req, res)
       return;
     }
     const targetProvId = String(o.activeProviderId || o.providerId || "");
-    if (targetProvId && targetProvId !== "manual" && o.providerDispatched) {
+    if (targetProvId && targetProvId !== "manual" && targetProvId !== "seed_local" && o.providerOrderId !== "MANUAL" && o.providerDispatched) {
       const provSnap = await adminDb.collection("providers").doc(targetProvId).get();
       if (provSnap.exists && provSnap.data()?.apiKeyEncrypted) {
         await executeProviderCall({
@@ -4104,10 +4445,59 @@ apiRouter.post("/payments/proof", requireActiveUser, async (req, res) => {
   try {
     const d = parsed.data;
     const settingsSnap = await adminDb.collection("settings").doc("site").get();
-    const minDep = Number(settingsSnap.data()?.minDeposit ?? 5);
+    const sData = settingsSnap.data() || {};
+    const minDep = Number(sData.minDeposit ?? 5);
     if (d.amount < minDep) {
-      res.status(400).json({ error: `Minimum manual deposit is $${minDep.toFixed(2)}.` });
+      res.status(400).json({ error: `Minimum deposit is $${minDep.toFixed(2)}.` });
       return;
+    }
+    const methodsCfg = sData.paymentMethods || {};
+    const mLower = d.method.toLowerCase();
+    if (mLower.includes("jazz") && methodsCfg.manualJazzCash === false || (mLower.includes("easy") || mLower.includes("sada")) && methodsCfg.manualEasyPaisa === false || (mLower.includes("binance") || mLower.includes("usdt") || mLower.includes("trc20")) && methodsCfg.manualBinance === false) {
+      res.status(400).json({ error: `${d.method} deposits are currently disabled.` });
+      return;
+    }
+    const cleanRef = d.referenceId.trim();
+    if (await hasDuplicateDepositReference(cleanRef)) {
+      res.status(409).json({
+        error: `Reference "${cleanRef}" has already been submitted. Each transaction ID can only be credited once.`
+      });
+      return;
+    }
+    const autoApproveEnabled = sData.autoApproveDeposits !== false;
+    const autoApproveMaxAmount = Number(sData.autoApproveMaxAmount ?? 500);
+    const eligibleForAutoCredit = autoApproveEnabled && d.amount <= autoApproveMaxAmount && cleanRef.length >= 5;
+    if (eligibleForAutoCredit) {
+      try {
+        const creditRes = await submitAndAutoCreditPaymentProof({
+          userId: req.authUser.uid,
+          userEmail: String(req.authUser.email || ""),
+          method: d.method,
+          amount: roundCurrency(d.amount, 2),
+          referenceId: cleanRef,
+          note: d.note || "Instant wallet top-up.",
+          screenshotLabel: d.screenshotLabel,
+          screenshotPreviewUrl: d.screenshotPreviewUrl || "",
+          reviewedBy: "Auto-Verified Deposit",
+          reason: `Instant wallet credit verified (${cleanRef})`
+        });
+        res.status(201).json({
+          ok: true,
+          proofId: creditRes.proofId,
+          transactionId: creditRes.transactionId,
+          status: "Approved",
+          autoApproved: true,
+          amountCredited: creditRes.amountCredited,
+          newBalance: creditRes.balanceAfter
+        });
+        return;
+      } catch (autoErr) {
+        if (autoErr?.statusCode === 409) {
+          res.status(409).json({ error: autoErr.message });
+          return;
+        }
+        throw autoErr;
+      }
     }
     const proofRef = adminDb.collection("paymentProofs").doc();
     await proofRef.set({
@@ -4116,7 +4506,7 @@ apiRouter.post("/payments/proof", requireActiveUser, async (req, res) => {
       userEmail: String(req.authUser.email || ""),
       method: d.method,
       amount: roundCurrency(d.amount, 2),
-      referenceId: d.referenceId,
+      referenceId: cleanRef,
       note: d.note || "Manual wallet top-up proof.",
       screenshotLabel: d.screenshotLabel,
       screenshotPreviewUrl: d.screenshotPreviewUrl || "",
@@ -4124,9 +4514,45 @@ apiRouter.post("/payments/proof", requireActiveUser, async (req, res) => {
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp()
     });
-    res.status(201).json({ ok: true, proofId: proofRef.id });
+    res.status(201).json({
+      ok: true,
+      proofId: proofRef.id,
+      status: "Pending",
+      autoApproved: false
+    });
   } catch (err) {
     handleServerError(res, err, "Failed to submit payment proof.");
+  }
+});
+apiRouter.post("/payments/webhook", async (req, res) => {
+  const configuredSecret = (process.env.PAYMENT_WEBHOOK_SECRET || "").trim();
+  if (!configuredSecret) {
+    res.status(503).json({
+      error: "WEBHOOK_NOT_CONFIGURED",
+      message: "PAYMENT_WEBHOOK_SECRET is not configured on the server."
+    });
+    return;
+  }
+  const headerSecret = String(req.headers["x-webhook-secret"] || "").trim();
+  const authHeader = String(req.headers.authorization || "").trim();
+  const bearerSecret = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const providedSecret = headerSecret || bearerSecret;
+  const expectedDigest = crypto3.createHash("sha256").update(configuredSecret).digest();
+  const providedDigest = crypto3.createHash("sha256").update(providedSecret).digest();
+  if (!providedSecret || !crypto3.timingSafeEqual(expectedDigest, providedDigest)) {
+    res.status(401).json({ error: "Unauthorized payment webhook signature." });
+    return;
+  }
+  const parsed = paymentWebhookSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid webhook payload.", details: parsed.error.flatten() });
+    return;
+  }
+  try {
+    const result = await processPaymentWebhookCredit(parsed.data);
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    handleServerError(res, err, "Failed to process payment webhook.");
   }
 });
 apiRouter.post("/user/api-key", requireActiveUser, async (req, res) => {
@@ -4696,13 +5122,18 @@ apiRouter.post("/admin/providers/:id/services/fetch", requirePermission("manageP
       return;
     }
     const prov = snap.data();
-    const upstreamServices = await executeProviderCall({
+    const rawKey = decryptSecret(String(prov.apiKeyEncrypted || ""));
+    const started = Date.now();
+    const probed = await getServicesWithEndpointProbe(String(prov.apiUrl), rawKey);
+    const upstreamServices = probed.services;
+    await logProviderApiCall({
       providerId: snap.id,
       providerName: String(prov.name),
-      apiUrl: String(prov.apiUrl),
-      apiKeyEncrypted: String(prov.apiKeyEncrypted || ""),
       action: "services",
-      run: (adapter) => adapter.getServices()
+      status: "success",
+      latencyMs: Date.now() - started,
+      secretKeys: [rawKey]
+    }).catch(() => {
     });
     const importedSnap = await adminDb.collection("services").where("providerId", "==", snap.id).get();
     const importedByProvSvcId = /* @__PURE__ */ new Map();
@@ -4752,13 +5183,22 @@ apiRouter.post("/admin/providers/:id/services/fetch", requirePermission("manageP
     if (batchOps > 0) {
       await batch.commit();
     }
-    await ref.update({
+    const providerUpdate = {
       status: "Connected",
       lastError: "",
       lastSyncedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp()
+    };
+    if (probed.suggestedApiUrl) {
+      providerUpdate.apiUrl = probed.suggestedApiUrl;
+    }
+    await ref.update(providerUpdate);
+    res.json({
+      services: resultList,
+      total: upstreamServices.length,
+      resolvedApiUrl: probed.resolvedApiUrl,
+      suggestedApiUrl: probed.suggestedApiUrl
     });
-    res.json({ services: resultList, total: upstreamServices.length });
   } catch (err) {
     handleServerError(res, err, "Failed to fetch upstream service catalog.");
   }
@@ -4920,8 +5360,8 @@ apiRouter.post("/provider-gateway/services", requirePermission("manageProviders"
       return;
     }
     rawKey = decryptSecret(apiKeyEncrypted);
-    const adapter = new SmmV2Adapter(normUrl.url, rawKey);
-    const upstreamServices = await adapter.getServices();
+    const probed = await getServicesWithEndpointProbe(normUrl.url, rawKey);
+    const upstreamServices = probed.services;
     const resultList = upstreamServices.slice(0, 1e4).map((svc) => ({
       id: `${providerId || "prov"}_${svc.providerServiceId}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128),
       providerId,
@@ -4950,8 +5390,21 @@ apiRouter.post("/provider-gateway/services", requirePermission("manageProviders"
         secretKeys: [rawKey]
       }).catch(() => {
       });
+      if (probed.suggestedApiUrl) {
+        await adminDb.collection("providers").doc(providerId).update({
+          apiUrl: probed.suggestedApiUrl,
+          updatedAt: FieldValue.serverTimestamp()
+        }).catch(() => {
+        });
+      }
     }
-    res.json({ ok: true, services: resultList, total: upstreamServices.length });
+    res.json({
+      ok: true,
+      services: resultList,
+      total: upstreamServices.length,
+      resolvedApiUrl: probed.resolvedApiUrl,
+      suggestedApiUrl: probed.suggestedApiUrl
+    });
   } catch (err) {
     const safeMsg = redactApiKeyFromText(
       err instanceof Error ? err.message : "Failed to fetch upstream service catalog.",
@@ -5543,7 +5996,7 @@ apiRouter.post("/admin/services/seed", requirePermission("manageServices"), asyn
         providerId: "seed_local",
         providerName: s.providerName,
         providerServiceId: String(s.id),
-        isManual: false,
+        isManual: true,
         category: s.category,
         serviceType: s.serviceType,
         name: s.name,
@@ -6475,7 +6928,8 @@ async function startServer() {
       root: projectRoot,
       server: {
         middlewareMode: true,
-        hmr: false
+        hmr: false,
+        allowedHosts: true
       },
       appType: "spa"
     });

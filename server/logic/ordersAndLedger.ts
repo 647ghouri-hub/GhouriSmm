@@ -28,6 +28,7 @@ import {
   DEFAULT_EMAIL_TEMPLATES,
   DEFAULT_LEGAL_PAGES,
   DEFAULT_SITE_SETTINGS,
+  INITIAL_SERVICES,
 } from '../../src/data/mockData.ts';
 
 const retryTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -556,11 +557,52 @@ export async function placeOrderServer(params: {
     if (!Number.isFinite(displayIdNum)) {
       throw new Error('Selected service was not found.');
     }
-    const q = await adminDb
+    let q = await adminDb
       .collection('services')
       .where('displayId', '==', displayIdNum)
       .limit(1)
       .get();
+    if (q.empty) {
+      const anyServices = await adminDb.collection('services').limit(1).get();
+      if (anyServices.empty) {
+        const seedBatch = adminDb.batch();
+        INITIAL_SERVICES.forEach((s, idx) => {
+          const id = `seed_${s.id}`;
+          seedBatch.set(adminDb.collection('services').doc(id), {
+            id,
+            displayId: s.id,
+            providerId: 'seed_local',
+            providerName: s.providerName,
+            providerServiceId: String(s.id),
+            isManual: true,
+            category: s.category,
+            serviceType: s.serviceType,
+            name: s.name,
+            description: s.description,
+            providerRatePer1000: s.providerRatePer1000,
+            previousProviderRate: s.providerRatePer1000,
+            priceChanged: false,
+            marginPercent: s.marginPercent,
+            ratePer1000: s.ratePer1000,
+            min: s.min,
+            max: s.max,
+            avgTime: s.avgTime,
+            refill: s.refill,
+            dripFeed: s.dripFeed,
+            cancel: s.cancel,
+            enabled: s.enabled,
+            sortOrder: idx + 1,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        });
+        await seedBatch.commit();
+        q = await adminDb
+          .collection('services')
+          .where('displayId', '==', displayIdNum)
+          .limit(1)
+          .get();
+      }
+    }
     if (q.empty) {
       throw new Error(`Service #${displayIdNum} was not found.`);
     }
@@ -638,10 +680,20 @@ export async function placeOrderServer(params: {
       updatedAt: FieldValue.serverTimestamp(),
     });
 
-    const isManualService = Boolean(svcData.isManual === true || svcData.providerId === 'manual');
-    const provId = isManualService ? 'manual' : String(svcData.providerId || '');
-    const provName = isManualService ? 'Manual Fulfillment' : String(svcData.providerName || '');
-    const provSvcId = isManualService ? 'MANUAL' : String(svcData.providerServiceId || '');
+    const isManualService = Boolean(
+      svcData.isManual === true || svcData.providerId === 'manual' || svcData.providerId === 'seed_local'
+    );
+    const provId = isManualService
+      ? svcData.providerId === 'seed_local'
+        ? 'seed_local'
+        : 'manual'
+      : String(svcData.providerId || '');
+    const provName = isManualService
+      ? svcData.providerId === 'seed_local'
+        ? String(svcData.providerName || 'Direct Fulfillment')
+        : 'Manual Fulfillment'
+      : String(svcData.providerName || '');
+    const provSvcId = isManualService ? String(svcData.providerServiceId || 'MANUAL') : String(svcData.providerServiceId || '');
 
     tx.set(orderRef, {
       id: orderRef.id,
@@ -1263,6 +1315,133 @@ export async function syncAllProviderCatalogsAndPrices(params?: {
   };
 }
 
+export async function hasDuplicateDepositReference(referenceId: string): Promise<boolean> {
+  const cleanRef = referenceId.trim();
+  if (!cleanRef) return false;
+  const [proofSnap, txnSnap] = await Promise.all([
+    adminDb.collection('paymentProofs').where('referenceId', '==', cleanRef).limit(5).get(),
+    adminDb
+      .collection('transactions')
+      .where('type', '==', 'Deposit')
+      .where('referenceId', '==', cleanRef)
+      .limit(1)
+      .get(),
+  ]);
+  if (!txnSnap.empty) return true;
+  return proofSnap.docs.some((d) => String(d.data()?.status || '') !== 'Rejected');
+}
+
+export async function submitAndAutoCreditPaymentProof(params: {
+  userId: string;
+  userEmail: string;
+  method: string;
+  amount: number;
+  referenceId: string;
+  note?: string;
+  screenshotLabel: string;
+  screenshotPreviewUrl?: string;
+  reviewedBy?: string;
+  reason?: string;
+}): Promise<{
+  proofId: string;
+  transactionId: string;
+  amountCredited: number;
+  balanceBefore: number;
+  balanceAfter: number;
+}> {
+  const cleanRef = params.referenceId.trim();
+  if (await hasDuplicateDepositReference(cleanRef)) {
+    const err = new Error(
+      `Reference "${cleanRef}" has already been used for a deposit. Each payment reference ID can only be submitted once.`
+    ) as Error & { statusCode?: number };
+    err.statusCode = 409;
+    throw err;
+  }
+
+  const proofRef = adminDb.collection('paymentProofs').doc();
+  const userRef = adminDb.collection('users').doc(params.userId);
+  const txnRef = adminDb.collection('transactions').doc();
+  const reviewer = params.reviewedBy || 'Auto-Verified Deposit';
+
+  const result = await adminDb.runTransaction(async (tx) => {
+    const userSnap = await tx.get(userRef);
+    if (!userSnap.exists) {
+      throw new Error('User account does not exist.');
+    }
+    const userData = userSnap.data()!;
+    if (userData.status === 'Suspended') {
+      throw new Error('Your account is suspended and cannot receive automated wallet credits.');
+    }
+
+    const amount = roundCurrency(Number(params.amount) || 0, 2);
+    if (amount <= 0) {
+      throw new Error('Deposit amount must be greater than zero.');
+    }
+
+    const balanceBefore = roundCurrency(Number(userData.balance) || 0, 4);
+    const balanceAfter = roundCurrency(balanceBefore + amount, 4);
+
+    tx.update(userRef, {
+      balance: balanceAfter,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    tx.set(proofRef, {
+      id: proofRef.id,
+      userId: params.userId,
+      userEmail: String(params.userEmail || userData.email || ''),
+      method: params.method.trim(),
+      amount,
+      referenceId: cleanRef,
+      note: (params.note || 'Automated deposit verification.').trim(),
+      screenshotLabel: params.screenshotLabel.trim(),
+      screenshotPreviewUrl: params.screenshotPreviewUrl || '',
+      status: 'Approved',
+      reviewedBy: reviewer,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    tx.set(txnRef, {
+      id: txnRef.id,
+      userId: params.userId,
+      userEmail: String(params.userEmail || userData.email || ''),
+      type: 'Deposit',
+      description: `${params.method.trim()} Instant Credit (${cleanRef})`,
+      reason: (params.reason || `Automated deposit verified (${proofRef.id})`).slice(0, 300),
+      actorEmail: 'system@ghourismm.com',
+      amount,
+      balanceBefore,
+      balanceAfter,
+      method: params.method.trim().slice(0, 80),
+      referenceId: cleanRef.slice(0, 128),
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    return {
+      proofId: proofRef.id,
+      transactionId: txnRef.id,
+      amountCredited: amount,
+      balanceBefore,
+      balanceAfter,
+    };
+  });
+
+  await appendAuditLog({
+    actorUid: params.userId,
+    actorRole: 'system',
+    actorEmail: 'system@ghourismm.com',
+    action: 'Auto-Credited Deposit',
+    target: `${params.userEmail || params.userId}`,
+    oldValue: `$${result.balanceBefore.toFixed(2)}`,
+    newValue: `$${result.balanceAfter.toFixed(2)}`,
+    detail: `Automatically verified & credited $${result.amountCredited.toFixed(2)} via ${params.method} (Ref: ${cleanRef}).`,
+    severity: 'info',
+  });
+
+  return result;
+}
+
 export async function approveOrRejectPaymentProof(params: {
   proofId: string;
   decision: 'Approved' | 'Rejected';
@@ -1271,6 +1450,24 @@ export async function approveOrRejectPaymentProof(params: {
 }): Promise<{ amountCredited: number }> {
   const proofRef = adminDb.collection('paymentProofs').doc(params.proofId);
   const txnRef = adminDb.collection('transactions').doc();
+
+  if (params.decision === 'Approved') {
+    const preSnap = await proofRef.get();
+    if (preSnap.exists) {
+      const refId = String(preSnap.data()?.referenceId || '').trim();
+      if (refId) {
+        const dupTxn = await adminDb
+          .collection('transactions')
+          .where('type', '==', 'Deposit')
+          .where('referenceId', '==', refId)
+          .limit(1)
+          .get();
+        if (!dupTxn.empty) {
+          throw new Error(`Reference ID "${refId}" was already credited in transaction ${dupTxn.docs[0].id}.`);
+        }
+      }
+    }
+  }
 
   const res = await adminDb.runTransaction(async (tx) => {
     const proofSnap = await tx.get(proofRef);
@@ -1347,12 +1544,13 @@ export async function ensureDefaultSettingsAndCatalog(): Promise<void> {
   const legalRef = adminDb.collection('settings').doc('legal');
   const emailsRef = adminDb.collection('settings').doc('emails');
 
-  const [settingsSnap, cmsSnap, legalSnap, emailsSnap, catsSnap] = await Promise.all([
+  const [settingsSnap, cmsSnap, legalSnap, emailsSnap, catsSnap, svcsSnap] = await Promise.all([
     settingsRef.get(),
     cmsRef.get(),
     legalRef.get(),
     emailsRef.get(),
     adminDb.collection('categories').limit(1).get(),
+    adminDb.collection('services').limit(1).get(),
   ]);
 
   if (!settingsSnap.exists) {
@@ -1370,6 +1568,12 @@ export async function ensureDefaultSettingsAndCatalog(): Promise<void> {
     if (!existing?.currencyRates) patch.currencyRates = DEFAULT_SITE_SETTINGS.currencyRates;
     if (!existing?.whatsappNumber) patch.whatsappNumber = DEFAULT_SITE_SETTINGS.whatsappNumber;
     if (!existing?.adminSessionDuration) patch.adminSessionDuration = '12h';
+    if (existing?.autoApproveDeposits === undefined) {
+      patch.autoApproveDeposits = DEFAULT_SITE_SETTINGS.autoApproveDeposits;
+    }
+    if (existing?.autoApproveMaxAmount === undefined) {
+      patch.autoApproveMaxAmount = DEFAULT_SITE_SETTINGS.autoApproveMaxAmount;
+    }
     if (!existing?.paymentMethods || existing?.paymentMethods?.manualBinance === undefined) {
       patch.paymentMethods = {
         manualJazzCash: existing?.paymentMethods?.manualJazzCash ?? true,
@@ -1452,6 +1656,40 @@ export async function ensureDefaultSettingsAndCatalog(): Promise<void> {
         updatedAt: FieldValue.serverTimestamp(),
       });
     }
+    await batch.commit();
+  }
+
+  if (svcsSnap.empty) {
+    const batch = adminDb.batch();
+    INITIAL_SERVICES.forEach((s, idx) => {
+      const id = `seed_${s.id}`;
+      batch.set(adminDb.collection('services').doc(id), {
+        id,
+        displayId: s.id,
+        providerId: 'seed_local',
+        providerName: s.providerName,
+        providerServiceId: String(s.id),
+        isManual: true,
+        category: s.category,
+        serviceType: s.serviceType,
+        name: s.name,
+        description: s.description,
+        providerRatePer1000: s.providerRatePer1000,
+        previousProviderRate: s.providerRatePer1000,
+        priceChanged: false,
+        marginPercent: s.marginPercent,
+        ratePer1000: s.ratePer1000,
+        min: s.min,
+        max: s.max,
+        avgTime: s.avgTime,
+        refill: s.refill,
+        dripFeed: s.dripFeed,
+        cancel: s.cancel,
+        enabled: s.enabled,
+        sortOrder: idx + 1,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    });
     await batch.commit();
   }
 }

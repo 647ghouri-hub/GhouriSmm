@@ -169,3 +169,55 @@ test('parseProviderOrderCreateResponse and status parsers handle panel variation
   assert.equal(batch['10']?.status, 'Completed');
   assert.equal(batch['11'], undefined);
 });
+
+test('parseProviderServicesResponse supports object-map catalogs and object categories', () => {
+  const mapped = parseProviderServicesResponse({
+    '101': {
+      name: 'YouTube Views',
+      category: { name: 'YouTube' },
+      rate_per_1k: '1.40',
+      minimum: 50,
+      maximum: 10000,
+      drip_feed_active: 'yes',
+    },
+    '202': {
+      name: 'Custom Comments IG',
+      category: { title: 'Instagram' },
+      price_per_1k: '$3.50',
+      type: 'Custom Comments',
+      min_quantity: 10,
+      max_quantity: 500,
+    },
+  });
+
+  assert.equal(mapped.length, 2);
+  assert.equal(mapped[0].providerServiceId, '101');
+  assert.equal(mapped[0].category, 'YouTube');
+  assert.equal(mapped[0].providerRatePer1000, 1.4);
+  assert.equal(mapped[0].min, 50);
+  assert.equal(mapped[0].max, 10000);
+  assert.equal(mapped[0].dripFeed, true);
+
+  assert.equal(mapped[1].providerServiceId, '202');
+  assert.equal(mapped[1].category, 'Instagram');
+  assert.equal(mapped[1].serviceType, 'Custom Comments');
+  assert.equal(mapped[1].providerRatePer1000, 3.5);
+});
+
+test('parseProviderOrderCreateResponse and batch status handle scalar and array shapes', () => {
+  assert.equal(parseProviderOrderCreateResponse(88312), '88312');
+  assert.equal(parseProviderOrderCreateResponse([{ orderId: 'ORD-551' }]), 'ORD-551');
+
+  const arrayBatch = parseProviderBatchStatusResponse(
+    [
+      { order: '10', status: 'Completed', initial_count: '50', left: '0' },
+      { order_id: '11', status: 'Partial', remains: '20', cost: '$0.40' },
+    ],
+    ['10', '11']
+  );
+  assert.equal(arrayBatch['10']?.status, 'Completed');
+  assert.equal(arrayBatch['10']?.startCount, 50);
+  assert.equal(arrayBatch['11']?.status, 'Partial');
+  assert.equal(arrayBatch['11']?.charge, 0.4);
+});
+

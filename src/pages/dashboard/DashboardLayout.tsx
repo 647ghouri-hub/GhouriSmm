@@ -25,6 +25,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ThemeSwitcher } from '../../components/ui/ThemeSwitcher';
 import { CurrencySwitcher } from '../../components/ui/CurrencySwitcher';
 import { FloatingWhatsAppButton } from '../../components/ui/WhatsAppButton';
+import { NotificationDropdown } from '../../components/dashboard/NotificationDropdown';
 import { useAppState } from '../../context/AppStateContext';
 
 const NAV_ITEMS = [
@@ -272,6 +273,8 @@ export function DashboardLayout() {
                 {formatPrice(userBalance, 2)}
               </span>
             </Link>
+
+            <NotificationDropdown />
 
             <ThemeSwitcher compact />
 

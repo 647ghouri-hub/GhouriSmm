@@ -352,35 +352,33 @@ export function parseProviderBalanceResponse(data: unknown, latencyMs: number): 
   };
 }
 
+function extractServicesRows(obj: Record<string, unknown>): unknown[] | null {
+  for (const key of ['services', 'data', 'result', 'response', 'list']) {
+    const val = obj[key];
+    if (Array.isArray(val)) return val;
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      const nested = val as Record<string, unknown>;
+      if (Array.isArray(nested.services)) return nested.services;
+      if (Array.isArray(nested.list)) return nested.list;
+      const entries = Object.entries(nested).filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v));
+      if (entries.length > 0 && entries.length === Object.keys(nested).length) {
+        return entries.map(([k, v]) => ({ ...(v as Record<string, unknown>), __mapKey: k }));
+      }
+    }
+  }
+  const entries = Object.entries(obj).filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v));
+  if (entries.length > 0 && entries.length === Object.keys(obj).length) {
+    return entries.map(([k, v]) => ({ ...(v as Record<string, unknown>), __mapKey: k }));
+  }
+  return null;
+}
+
 export function parseProviderServicesResponse(data: unknown): ParsedProviderService[] {
   let rows: unknown[] | null = null;
   if (Array.isArray(data)) {
     rows = data;
   } else if (data && typeof data === 'object') {
-    const obj = data as Record<string, unknown>;
-    if (Array.isArray(obj.services)) {
-      rows = obj.services;
-    } else if (Array.isArray(obj.data)) {
-      rows = obj.data;
-    } else if (Array.isArray(obj.result)) {
-      rows = obj.result;
-    } else if (Array.isArray(obj.response)) {
-      rows = obj.response;
-    } else if (Array.isArray(obj.list)) {
-      rows = obj.list;
-    } else if (
-      obj.data &&
-      typeof obj.data === 'object' &&
-      !Array.isArray(obj.data) &&
-      Array.isArray((obj.data as Record<string, unknown>).services)
-    ) {
-      rows = (obj.data as Record<string, unknown>).services as unknown[];
-    } else {
-      const vals = Object.values(obj);
-      if (vals.length > 0 && vals.every((v) => v && typeof v === 'object')) {
-        rows = vals;
-      }
-    }
+    rows = extractServicesRows(data as Record<string, unknown>);
   }
 
   if (!rows) {
@@ -391,34 +389,46 @@ export function parseProviderServicesResponse(data: unknown): ParsedProviderServ
   for (const entry of rows) {
     if (!entry || typeof entry !== 'object') continue;
     const row = entry as Record<string, unknown>;
-    const rawSvcId = row.service ?? row.id ?? row.service_id ?? row.serviceId;
+    const rawSvcId = row.service ?? row.id ?? row.service_id ?? row.serviceId ?? row.sid ?? row.__mapKey;
     const rawName = row.name ?? row.service_name ?? row.title;
     if (rawSvcId === undefined || rawSvcId === null || String(rawSvcId).trim() === '' || !rawName) {
       continue;
     }
 
-    const minRaw = parseNumericField(row.min ?? row.min_order);
-    const maxRaw = parseNumericField(row.max ?? row.max_order);
+    const minRaw = parseNumericField(row.min ?? row.min_order ?? row.min_quantity ?? row.minimum ?? row.min_qty);
+    const maxRaw = parseNumericField(row.max ?? row.max_order ?? row.max_quantity ?? row.maximum ?? row.max_qty);
     const min = Number.isFinite(minRaw) ? Math.max(1, Math.floor(minRaw)) : 1;
     const max = Number.isFinite(maxRaw) ? Math.max(min, Math.floor(maxRaw)) : Math.max(min, 10000);
 
     const rateRaw = parseNumericField(
-      row.rate ?? row.price ?? row.cost ?? row.rate_per_1000 ?? row.price_per_1000
+      row.rate ??
+        row.price ??
+        row.cost ??
+        row.rate_per_1000 ??
+        row.rate_per_1k ??
+        row.price_per_1000 ??
+        row.price_per_1k ??
+        row.amount
     );
     const providerRatePer1000 = Number.isFinite(rateRaw) && rateRaw >= 0 ? Math.round(rateRaw * 10000) / 10000 : 0;
 
-    const category = String(row.category || 'General').trim().slice(0, 80) || 'General';
+    let rawCategory: unknown = row.category ?? row.category_name ?? row.group;
+    if (rawCategory && typeof rawCategory === 'object' && !Array.isArray(rawCategory)) {
+      const catObj = rawCategory as Record<string, unknown>;
+      rawCategory = catObj.name ?? catObj.title ?? catObj.category ?? 'General';
+    }
+    const category = String(rawCategory || 'General').trim().slice(0, 80) || 'General';
     const name = String(rawName).trim().slice(0, 240);
     if (!name) continue;
 
-    const dripFeed = parseBooleanFlag(row.dripfeed ?? row.drip_feed ?? row.dripFeed);
+    const dripFeed = parseBooleanFlag(row.dripfeed ?? row.drip_feed ?? row.dripFeed ?? row.drip_feed_active);
 
     out.push({
       providerServiceId: String(rawSvcId).trim().slice(0, 64),
       name,
       category,
-      serviceType: mapProviderServiceType(row.type, dripFeed),
-      description: String(row.desc ?? row.description ?? '').trim().slice(0, 1000),
+      serviceType: mapProviderServiceType(row.type ?? row.service_type, dripFeed),
+      description: String(row.desc ?? row.description ?? row.details ?? '').trim().slice(0, 1000),
       providerRatePer1000,
       min,
       max,
@@ -432,13 +442,22 @@ export function parseProviderServicesResponse(data: unknown): ParsedProviderServ
 }
 
 export function parseProviderOrderCreateResponse(data: unknown): string {
+  if (typeof data === 'number' && Number.isFinite(data)) {
+    return String(data);
+  }
+  if (typeof data === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(data.trim())) {
+    return data.trim();
+  }
+  if (Array.isArray(data) && data.length === 1) {
+    return parseProviderOrderCreateResponse(data[0]);
+  }
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error('Provider did not return a valid JSON order object.');
   }
   const obj = data as Record<string, unknown>;
   const containers = getCandidateContainers(obj);
   for (const container of containers) {
-    const orderId = container.order ?? container.order_id ?? container.id;
+    const orderId = container.order ?? container.order_id ?? container.orderId ?? container.id;
     if (orderId !== undefined && orderId !== null && String(orderId).trim() !== '') {
       return String(orderId).trim();
     }
@@ -450,10 +469,16 @@ export function parseProviderOrderStatusRow(data: unknown): ParsedOrderStatus {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error('Provider order status response was not a valid JSON object.');
   }
-  const obj = data as Record<string, unknown>;
-  const startRaw = parseNumericField(obj.start_count ?? obj.startCount);
-  const remainsRaw = parseNumericField(obj.remains);
-  const chargeRaw = parseNumericField(obj.charge);
+  const rawObj = data as Record<string, unknown>;
+  const obj =
+    rawObj.status === undefined && rawObj.data && typeof rawObj.data === 'object' && !Array.isArray(rawObj.data)
+      ? (rawObj.data as Record<string, unknown>)
+      : rawObj.status === undefined && rawObj.result && typeof rawObj.result === 'object' && !Array.isArray(rawObj.result)
+        ? (rawObj.result as Record<string, unknown>)
+        : rawObj;
+  const startRaw = parseNumericField(obj.start_count ?? obj.startCount ?? obj.start ?? obj.initial_count);
+  const remainsRaw = parseNumericField(obj.remains ?? obj.remaining ?? obj.left);
+  const chargeRaw = parseNumericField(obj.charge ?? obj.cost);
   return {
     status: mapUpstreamOrderStatus(obj.status),
     startCount: Number.isFinite(startRaw) ? Math.max(0, Math.floor(startRaw)) : 0,
@@ -467,10 +492,33 @@ export function parseProviderBatchStatusResponse(
   data: unknown,
   requestedIds: string[]
 ): Record<string, ParsedOrderStatus> {
-  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+  if (Array.isArray(data)) {
+    const out: Record<string, ParsedOrderStatus> = {};
+    for (const item of data) {
+      if (!item || typeof item !== 'object') continue;
+      const row = item as Record<string, unknown>;
+      const oid = String(row.order ?? row.order_id ?? row.id ?? '').trim();
+      if (!oid || (requestedIds.length > 0 && !requestedIds.includes(oid))) continue;
+      if (row.error) continue;
+      out[oid] = parseProviderOrderStatusRow(row);
+    }
+    return out;
+  }
+  if (!data || typeof data !== 'object') {
     throw new Error('Provider batch status response was not an object map.');
   }
-  const map = data as Record<string, unknown>;
+  const root = data as Record<string, unknown>;
+  const map =
+    root.data && typeof root.data === 'object' && !Array.isArray(root.data)
+      ? (root.data as Record<string, unknown>)
+      : root.orders && typeof root.orders === 'object' && !Array.isArray(root.orders)
+        ? (root.orders as Record<string, unknown>)
+        : root.result && typeof root.result === 'object' && !Array.isArray(root.result)
+          ? (root.result as Record<string, unknown>)
+          : root;
+  if (Array.isArray(root.orders)) {
+    return parseProviderBatchStatusResponse(root.orders, requestedIds);
+  }
   const out: Record<string, ParsedOrderStatus> = {};
   for (const id of requestedIds) {
     const row = map[id];

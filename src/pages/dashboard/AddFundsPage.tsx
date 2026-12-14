@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, FileImage, Loader2, Upload, Wallet } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { CheckCircle2, FileImage, Loader2, Upload, Wallet, Zap } from 'lucide-react';
 import {
   buildEnabledManualMethods,
   PaymentMethodSelector,
@@ -46,6 +47,11 @@ export function AddFundsPage() {
   const [previewUrl, setPreviewUrl] = useState<string | undefined>(undefined);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [recentAutoCredit, setRecentAutoCredit] = useState<{
+    amount: number;
+    referenceId: string;
+    newBalance?: number;
+  } | null>(null);
 
   useEffect(() => {
     if (enabledManualMethods.length > 0 && !enabledManualMethods.includes(method)) {
@@ -142,9 +148,19 @@ export function AddFundsPage() {
     const enrichedNote = isDifferentCurrency
       ? `${note.trim() ? `${note.trim()} · ` : ''}[Sent ${activeCurrencyDef.symbol}${entered.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${activeCurrencyDef.code}]`
       : note;
-    const res = await submitManualPayment(method, baseCredit, referenceId, enrichedNote, fileName, previewUrl);
+    const submittedRef = referenceId.trim();
+    const res = await submitManualPayment(method, baseCredit, submittedRef, enrichedNote, fileName, previewUrl);
     setSubmitting(false);
     if (res.ok) {
+      if (res.autoApproved && res.amountCredited !== undefined) {
+        setRecentAutoCredit({
+          amount: res.amountCredited,
+          referenceId: submittedRef,
+          newBalance: res.newBalance,
+        });
+      } else {
+        setRecentAutoCredit(null);
+      }
       setReferenceId('');
       setNote('');
       setFileName('');
@@ -199,11 +215,44 @@ export function AddFundsPage() {
           style={{ boxShadow: 'var(--shadow)' }}
         >
           <div>
-            <h3 className="text-base font-semibold text-[var(--text)]">Manual Deposit &amp; Proof Upload</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-semibold text-[var(--text)]">Deposit &amp; Instant Wallet Top-Up</h3>
+              {siteSettings.autoApproveDeposits && (
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded whitespace-nowrap shrink-0"
+                  style={{ backgroundColor: 'var(--success-soft)', color: 'var(--success-text)' }}
+                >
+                  <Zap className="w-3 h-3" />
+                  Instant Credit up to {formatPrice(siteSettings.autoApproveMaxAmount ?? 500, 2)}
+                </span>
+              )}
+            </div>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">
-              Click any payment method box below to reveal its QR code and account number, then submit your transfer proof.
+              Select a payment channel, transfer your funds, and submit your unique transaction reference ID to update your balance.
             </p>
           </div>
+
+          {recentAutoCredit && (
+            <div
+              className="p-3.5 rounded-[calc(var(--radius)-2px)] border flex flex-wrap items-center justify-between gap-2 text-xs"
+              style={{
+                borderColor: 'var(--success)',
+                backgroundColor: 'var(--success-soft)',
+                color: 'var(--success-text)',
+              }}
+            >
+              <div>
+                <strong>{formatPrice(recentAutoCredit.amount, 2)}</strong> credited automatically (Ref:{' '}
+                <span className="font-mono">{recentAutoCredit.referenceId}</span>)
+                {recentAutoCredit.newBalance !== undefined && (
+                  <span> · Balance: <strong className="tabular-nums">{formatPrice(recentAutoCredit.newBalance, 2)}</strong></span>
+                )}
+              </div>
+              <Link to="/dashboard/transactions" className="font-semibold underline whitespace-nowrap shrink-0">
+                View Ledger
+              </Link>
+            </div>
+          )}
 
           <PaymentMethodSelector
             paymentMethods={siteSettings.paymentMethods}
@@ -377,6 +426,9 @@ export function AddFundsPage() {
                   <div className="mt-1 inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
                     <FileImage className="w-3.5 h-3.5 text-[var(--primary)]" />
                     <span className="truncate">{proof.screenshotLabel}</span>
+                    {proof.reviewedBy && (
+                      <span className="text-[11px] text-[var(--text-muted)]">· {proof.reviewedBy}</span>
+                    )}
                   </div>
                 </div>
                 <StatusBadge status={proof.status} />
