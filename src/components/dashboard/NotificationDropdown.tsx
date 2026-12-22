@@ -191,7 +191,7 @@ export function NotificationDropdown() {
             transition={{ duration: 0.14 }}
             role="menu"
             aria-label="Live activity notifications"
-            className="absolute right-0 mt-2 w-[350px] max-w-[calc(100vw-1.5rem)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] z-50 overflow-hidden"
+            className="fixed sm:absolute right-3 sm:right-0 top-[56px] sm:top-auto sm:mt-2 w-[350px] max-w-[calc(100vw-1.5rem)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] z-50 overflow-hidden"
             style={{ boxShadow: 'var(--shadow-lg)' }}
           >
             <div className="px-3.5 py-2.5 border-b border-[var(--border)] flex items-center justify-between gap-2">

@@ -25,6 +25,7 @@ export interface ParsedProviderService {
   refill: boolean;
   dripFeed: boolean;
   cancel: boolean;
+  avgTime?: string;
 }
 
 export interface ParsedOrderStatus {
@@ -422,19 +423,44 @@ export function parseProviderServicesResponse(data: unknown): ParsedProviderServ
     if (!name) continue;
 
     const dripFeed = parseBooleanFlag(row.dripfeed ?? row.drip_feed ?? row.dripFeed ?? row.drip_feed_active);
+    const description = String(row.desc ?? row.description ?? row.details ?? '').trim().slice(0, 1000);
+
+    const rawAvgCandidate =
+      row.average_time ??
+      row.avg_time ??
+      row.avgTime ??
+      row.delivery_time ??
+      row.estimated_time ??
+      row.completion_time ??
+      row.time ??
+      row.eta;
+    let avgTime = '';
+    if (rawAvgCandidate !== undefined && rawAvgCandidate !== null) {
+      const cleaned = String(rawAvgCandidate).trim();
+      if (cleaned && !/^(null|undefined|n\/a|-)$/i.test(cleaned)) {
+        avgTime = cleaned.slice(0, 64);
+      }
+    }
+    if (!avgTime && description) {
+      const descMatch = /(?:average|avg)\s*time\s*[:\-]\s*([^\n\r|•]{2,48})/i.exec(description);
+      if (descMatch && descMatch[1]) {
+        avgTime = descMatch[1].trim().slice(0, 64);
+      }
+    }
 
     out.push({
       providerServiceId: String(rawSvcId).trim().slice(0, 64),
       name,
       category,
       serviceType: mapProviderServiceType(row.type ?? row.service_type, dripFeed),
-      description: String(row.desc ?? row.description ?? row.details ?? '').trim().slice(0, 1000),
+      description,
       providerRatePer1000,
       min,
       max,
       refill: parseBooleanFlag(row.refill),
       dripFeed,
       cancel: parseBooleanFlag(row.cancel),
+      ...(avgTime ? { avgTime } : {}),
     });
   }
 

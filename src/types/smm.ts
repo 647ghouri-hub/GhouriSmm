@@ -128,6 +128,7 @@ export interface ProviderRawService {
   refill: boolean;
   dripFeed: boolean;
   cancel: boolean;
+  avgTime?: string;
 }
 
 export interface SmmOrder {

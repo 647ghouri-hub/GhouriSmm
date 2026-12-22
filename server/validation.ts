@@ -33,7 +33,7 @@ export const importServicesSchema = z.object({
         marginPercent: z.number().min(0).max(10000),
         min: z.number().int().min(1).optional(),
         max: z.number().int().min(1).optional(),
-        avgTime: z.string().trim().max(64).optional().default('15 mins'),
+        avgTime: z.string().trim().max(64).optional().default(''),
         refill: z.boolean().optional(),
         dripFeed: z.boolean().optional(),
         cancel: z.boolean().optional(),

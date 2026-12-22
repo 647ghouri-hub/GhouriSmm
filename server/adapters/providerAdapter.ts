@@ -53,6 +53,7 @@ export interface UpstreamServiceItem {
   refill: boolean;
   dripFeed: boolean;
   cancel: boolean;
+  avgTime?: string;
 }
 
 export interface UpstreamCreateOrderParams {

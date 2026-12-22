@@ -384,6 +384,7 @@ export function AdminServicesPage() {
       refill: r.refill,
       dripFeed: r.dripFeed,
       cancel: r.cancel,
+      avgTime: r.avgTime || '',
       enabled: true,
     }));
     const ok = await importSelectedServices(importProviderId, items);

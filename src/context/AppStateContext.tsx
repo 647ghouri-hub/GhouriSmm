@@ -137,7 +137,7 @@ function mapServiceDoc(id: string, d: Record<string, unknown>): SmmService {
     marginPercent: Number(d.marginPercent || 0),
     min: Number(d.min || 1),
     max: Number(d.max || 10000),
-    avgTime: String(d.avgTime || '15 mins'),
+    avgTime: String(d.avgTime || 'Not specified'),
     refill: Boolean(d.refill),
     dripFeed: Boolean(d.dripFeed),
     cancel: Boolean(d.cancel),
@@ -381,6 +381,7 @@ interface AppStateContextValue {
       refill?: boolean;
       dripFeed?: boolean;
       cancel?: boolean;
+      avgTime?: string;
       enabled: boolean;
     }>
   ) => Promise<boolean>;
@@ -727,9 +728,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             easyPaisaAccountNumber: isLegacyEasyPaisa
               ? DEFAULT_SITE_SETTINGS.manualPaymentInstructions.easyPaisaAccountNumber
               : String(rawInst.easyPaisaAccountNumber),
-            easyPaisaQrUrl: String(
-              rawInst.easyPaisaQrUrl || DEFAULT_SITE_SETTINGS.manualPaymentInstructions.easyPaisaQrUrl
-            ),
+            easyPaisaQrUrl: (() => {
+              const raw = String(rawInst.easyPaisaQrUrl || '').trim();
+              if (!raw || raw.includes('WhatsApp_Image_2026-12-22_at_10.32.16_PM__1__b4490f6d')) {
+                return DEFAULT_SITE_SETTINGS.manualPaymentInstructions.easyPaisaQrUrl;
+              }
+              return raw;
+            })(),
             easyPaisaDetails: isLegacyEasyPaisa
               ? DEFAULT_SITE_SETTINGS.manualPaymentInstructions.easyPaisaDetails
               : String(rawInst.easyPaisaDetails || DEFAULT_SITE_SETTINGS.manualPaymentInstructions.easyPaisaDetails),
@@ -738,9 +743,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             binanceWalletAddress: String(
               rawInst.binanceWalletAddress || DEFAULT_SITE_SETTINGS.manualPaymentInstructions.binanceWalletAddress
             ),
-            binanceQrUrl: String(
-              rawInst.binanceQrUrl || DEFAULT_SITE_SETTINGS.manualPaymentInstructions.binanceQrUrl
-            ),
+            binanceQrUrl: (() => {
+              const raw = String(rawInst.binanceQrUrl || '').trim();
+              if (!raw || raw.includes('WhatsApp_Image_2026-12-22_at_10.32.16_PM_264f9281')) {
+                return DEFAULT_SITE_SETTINGS.manualPaymentInstructions.binanceQrUrl;
+              }
+              return raw;
+            })(),
             binanceDetails: String(
               rawInst.binanceDetails || DEFAULT_SITE_SETTINGS.manualPaymentInstructions.binanceDetails
             ),
@@ -2203,6 +2212,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         refill?: boolean;
         dripFeed?: boolean;
         cancel?: boolean;
+        avgTime?: string;
         enabled: boolean;
       }>
     ) => {
@@ -2266,7 +2276,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
                 ratePer1000: sellRate,
                 min: safeMin,
                 max: safeMax,
-                avgTime: '15 mins',
+                avgTime: (item.avgTime || '').trim().slice(0, 64) || String(existing?.avgTime || '').trim() || 'Not specified',
                 refill: item.refill !== undefined ? Boolean(item.refill) : Boolean(existing?.refill),
                 dripFeed: item.dripFeed !== undefined ? Boolean(item.dripFeed) : Boolean(existing?.dripFeed),
                 cancel: item.cancel !== undefined ? Boolean(item.cancel) : Boolean(existing?.cancel),

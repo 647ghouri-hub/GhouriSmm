@@ -1285,7 +1285,13 @@ export async function syncAllProviderCatalogsAndPrices(params?: {
           }
         }
 
-        if (Object.keys(updates).length > 1 || rateChanged || lossRisk !== Boolean(s.lossRisk)) {
+        const upAvgTime = up.avgTime ? String(up.avgTime).trim().slice(0, 64) : '';
+        const avgTimeChanged = Boolean(upAvgTime && upAvgTime !== String(s.avgTime || '').trim());
+        if (avgTimeChanged) {
+          updates.avgTime = upAvgTime;
+        }
+
+        if (Object.keys(updates).length > 1 || rateChanged || avgTimeChanged || lossRisk !== Boolean(s.lossRisk)) {
           updates.updatedAt = FieldValue.serverTimestamp();
           batch.update(sDoc.ref, updates);
         }

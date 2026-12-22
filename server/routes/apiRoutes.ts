@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { convertBetweenCurrencies } from '../../src/utils/currency.ts';
 import rateLimit from 'express-rate-limit';
 import {
   adminAuth,
@@ -385,9 +386,26 @@ apiRouter.post('/payments/proof', requireActiveUser, async (req: AuthenticatedRe
     const d = parsed.data;
     const settingsSnap = await adminDb.collection('settings').doc('site').get();
     const sData = settingsSnap.data() || {};
-    const minDep = Number(sData.minDeposit ?? 5);
-    if (d.amount < minDep) {
-      res.status(400).json({ error: `Minimum deposit is $${minDep.toFixed(2)}.` });
+    const baseCurrency = String(sData.currency || 'USD').trim().toUpperCase();
+    const currencyRates = (sData.currencyRates as Record<string, number> | undefined) || undefined;
+    const mCheck = d.method.toLowerCase();
+    const isLocalPkrMethod =
+      mCheck.includes('jazz') || mCheck.includes('easy') || mCheck.includes('sada');
+    const isBinanceMethod =
+      mCheck.includes('binance') || mCheck.includes('usdt') || mCheck.includes('trc20');
+
+    let minDepBase = Number(sData.minDeposit ?? 5);
+    let minDepLabel = `$${minDepBase.toFixed(2)}`;
+    if (isLocalPkrMethod) {
+      minDepBase = convertBetweenCurrencies(300, 'PKR', baseCurrency, currencyRates);
+      minDepLabel = 'PKR 300';
+    } else if (isBinanceMethod) {
+      minDepBase = convertBetweenCurrencies(10, 'USD', baseCurrency, currencyRates);
+      minDepLabel = '$10.00';
+    }
+
+    if (d.amount + 0.01 < minDepBase) {
+      res.status(400).json({ error: `Minimum deposit for ${d.method} is ${minDepLabel}.` });
       return;
     }
 
@@ -1137,6 +1155,7 @@ apiRouter.post('/admin/providers/:id/services/fetch', requirePermission('manageP
         refill: svc.refill,
         dripFeed: svc.dripFeed,
         cancel: svc.cancel,
+        avgTime: svc.avgTime || '',
       };
       resultList.push(rawItem);
 
@@ -1381,6 +1400,7 @@ apiRouter.post('/provider-gateway/services', requirePermission('manageProviders'
       refill: svc.refill,
       dripFeed: svc.dripFeed,
       cancel: svc.cancel,
+      avgTime: svc.avgTime || '',
     }));
 
     if (providerId) {
@@ -1822,7 +1842,7 @@ apiRouter.post('/admin/services/import', requirePermission('manageServices'), as
           ratePer1000: sellRate,
           min: safeMin,
           max: safeMax,
-          avgTime: item.avgTime || '15 mins',
+          avgTime: item.avgTime || String(rawData?.avgTime || '').trim() || 'Not specified',
           refill: item.refill !== undefined ? Boolean(item.refill) : Boolean(rawData?.refill),
           dripFeed: item.dripFeed !== undefined ? Boolean(item.dripFeed) : Boolean(rawData?.dripFeed),
           cancel: item.cancel !== undefined ? Boolean(item.cancel) : Boolean(rawData?.cancel),

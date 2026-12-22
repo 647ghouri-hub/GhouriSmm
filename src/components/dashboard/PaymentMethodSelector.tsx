@@ -480,18 +480,14 @@ export function PaymentMethodSelector({
                           title: instructions.easyPaisaLabel || 'EasyPaisa / SadaPay QR',
                           subtitle: `Account: ${easyTitle} · ${easyNum}`,
                           qrUrl:
-                            instructions.easyPaisaQrUrl ||
-                            '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM__1__b4490f6d.jpeg',
+                            instructions.easyPaisaQrUrl || '/assets/easypaisa-qr.png',
                         })
                       }
                       className="group relative rounded-lg border border-[var(--border)] bg-white p-2 cursor-pointer w-full max-w-[200px]"
                       aria-label="Enlarge EasyPaisa / SadaPay QR code"
                     >
                       <img
-                        src={
-                          instructions.easyPaisaQrUrl ||
-                          '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM__1__b4490f6d.jpeg'
-                        }
+                        src={instructions.easyPaisaQrUrl || '/assets/easypaisa-qr.png'}
                         alt="EasyPaisa QR Code - Muhammad Iqrash"
                         className="w-full h-auto object-contain mx-auto block"
                       />
@@ -504,8 +500,7 @@ export function PaymentMethodSelector({
                             title: instructions.easyPaisaLabel || 'EasyPaisa / SadaPay QR',
                             subtitle: `Account: ${easyTitle} · ${easyNum}`,
                             qrUrl:
-                              instructions.easyPaisaQrUrl ||
-                              '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM__1__b4490f6d.jpeg',
+                              instructions.easyPaisaQrUrl || '/assets/easypaisa-qr.png',
                           })
                         }
                         className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--card-hover)] text-[var(--text)] cursor-pointer"
@@ -514,11 +509,8 @@ export function PaymentMethodSelector({
                         <span>View Full QR</span>
                       </button>
                       <a
-                        href={
-                          instructions.easyPaisaQrUrl ||
-                          '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM__1__b4490f6d.jpeg'
-                        }
-                        download="easypaisa-qr.jpeg"
+                        href={instructions.easyPaisaQrUrl || '/assets/easypaisa-qr.png'}
+                        download="easypaisa-qr.png"
                         className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--card-hover)] text-[var(--primary)]"
                       >
                         <Download className="w-3 h-3" />
@@ -610,18 +602,14 @@ export function PaymentMethodSelector({
                           title: instructions.binanceLabel || 'Binance Pay / USDT QR',
                           subtitle: `Pay ID: ${binancePayId} · TRC-20: ${binanceWallet}`,
                           qrUrl:
-                            instructions.binanceQrUrl ||
-                            '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM_264f9281.jpeg',
+                            instructions.binanceQrUrl || '/assets/binance-qr.png',
                         })
                       }
                       className="group relative rounded-lg border border-[var(--border)] bg-white p-2 cursor-pointer w-full max-w-[200px]"
                       aria-label="Enlarge Binance Pay QR code"
                     >
                       <img
-                        src={
-                          instructions.binanceQrUrl ||
-                          '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM_264f9281.jpeg'
-                        }
+                        src={instructions.binanceQrUrl || '/assets/binance-qr.png'}
                         alt="Binance Pay QR Code - GhouriSmm"
                         className="w-full h-auto object-contain mx-auto block"
                       />
@@ -634,8 +622,7 @@ export function PaymentMethodSelector({
                             title: instructions.binanceLabel || 'Binance Pay / USDT QR',
                             subtitle: `Pay ID: ${binancePayId} · TRC-20: ${binanceWallet}`,
                             qrUrl:
-                              instructions.binanceQrUrl ||
-                              '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM_264f9281.jpeg',
+                              instructions.binanceQrUrl || '/assets/binance-qr.png',
                           })
                         }
                         className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--card-hover)] text-[var(--text)] cursor-pointer"
@@ -644,11 +631,8 @@ export function PaymentMethodSelector({
                         <span>View Full QR</span>
                       </button>
                       <a
-                        href={
-                          instructions.binanceQrUrl ||
-                          '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM_264f9281.jpeg'
-                        }
-                        download="binance-pay-qr.jpeg"
+                        href={instructions.binanceQrUrl || '/assets/binance-qr.png'}
+                        download="binance-pay-qr.png"
                         className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--card-hover)] text-[var(--primary)]"
                       >
                         <Download className="w-3 h-3" />

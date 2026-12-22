@@ -40,9 +40,22 @@ interface PlatformIconOption {
   label: string;
 }
 
+const PREMIUM_WHATSAPP_PATTERN =
+  /\b(vpn|nord\s*vpn|express\s*vpn|surfshark|proton\s*vpn|cyberghost|netflix|spotify|canva|chatgpt|openai|prime\s*video|disney|adobe|grammarly|capcut|subscription|streaming)\b/i;
+
 function getLinkPlaceholderForService(service?: { category: string; name: string }): string {
   if (!service) return 'https://yourlink.com';
+  const combined = `${service.category || ''} ${service.name || ''}`;
   const platform = detectPlatformGroup(service);
+
+  if (
+    PREMIUM_WHATSAPP_PATTERN.test(combined) ||
+    /\bpremium\s+(vpn|services?|apps?|subscriptions?|accounts?|tools?)\b/i.test(service.category || '') ||
+    (platform === 'other' && isPremiumService(service))
+  ) {
+    return 'Your WhatsApp Number';
+  }
+
   switch (platform) {
     case 'facebook':
       return 'https://facebook.com/yourpage';

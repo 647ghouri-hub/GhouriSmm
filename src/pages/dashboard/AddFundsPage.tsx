@@ -10,6 +10,7 @@ import { WhatsAppIcon } from '../../components/ui/WhatsAppButton';
 import { useAppState } from '../../context/AppStateContext';
 import {
   buildWhatsAppHref,
+  convertBetweenCurrencies,
   getCurrencyDefinition,
   getCurrencyRateFromUsd,
 } from '../../utils/currency';
@@ -63,21 +64,44 @@ export function AddFundsPage() {
   const activeCurrencyDef = getCurrencyDefinition(displayCurrency);
   const isDifferentCurrency = activeCurrencyDef.code !== baseCode;
 
-  const minDepositBase = siteSettings.minDeposit || 5;
-  const minDepositDisplay = useMemo(
-    () => roundCurrency(convertToDisplay(minDepositBase)),
-    [convertToDisplay, minDepositBase]
-  );
-
-  // Sync sensible default input when currency changes if untouched
-  useEffect(() => {
-    const suggested = isDifferentCurrency
-      ? Math.max(Math.ceil(convertToDisplay(10)), Math.ceil(minDepositDisplay))
-      : 10;
-    setAmountStr(String(suggested));
-  }, [activeCurrencyDef.code]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const activeBox = manualMethodBoxes.find((m) => m.value === method) ?? manualMethodBoxes[0] ?? null;
+
+  const isLocalPkrMethod = activeBox?.id === 'jazzcash' || activeBox?.id === 'easypaisa';
+  const isBinanceMethod = activeBox?.id === 'binance';
+
+  const minDepositBase = useMemo(() => {
+    if (isLocalPkrMethod) {
+      return convertBetweenCurrencies(300, 'PKR', baseCode, siteSettings.currencyRates);
+    }
+    if (isBinanceMethod) {
+      return convertBetweenCurrencies(10, 'USD', baseCode, siteSettings.currencyRates);
+    }
+    return siteSettings.minDeposit || 5;
+  }, [isLocalPkrMethod, isBinanceMethod, baseCode, siteSettings.currencyRates, siteSettings.minDeposit]);
+
+  const minDepositDisplay = useMemo(() => {
+    if (isLocalPkrMethod && activeCurrencyDef.code === 'PKR') return 300;
+    if (isBinanceMethod && activeCurrencyDef.code === 'USD') return 10;
+    return roundCurrency(convertToDisplay(minDepositBase));
+  }, [isLocalPkrMethod, isBinanceMethod, activeCurrencyDef.code, convertToDisplay, minDepositBase]);
+
+  const minDepositLabel = useMemo(() => {
+    if (isLocalPkrMethod && activeCurrencyDef.code === 'PKR') return 'PKR 300';
+    if (isBinanceMethod && activeCurrencyDef.code === 'USD') return '$10.00';
+    return formatPrice(minDepositBase, 2);
+  }, [isLocalPkrMethod, isBinanceMethod, activeCurrencyDef.code, formatPrice, minDepositBase]);
+
+  // Sync sensible default input when currency or payment method changes
+  useEffect(() => {
+    const suggested = isLocalPkrMethod
+      ? Math.max(Math.ceil(minDepositDisplay), activeCurrencyDef.code === 'PKR' ? 300 : Math.ceil(convertToDisplay(minDepositBase)))
+      : isBinanceMethod
+        ? Math.max(Math.ceil(minDepositDisplay), activeCurrencyDef.code === 'USD' ? 10 : Math.ceil(convertToDisplay(minDepositBase)))
+        : isDifferentCurrency
+          ? Math.max(Math.ceil(convertToDisplay(10)), Math.ceil(minDepositDisplay))
+          : 10;
+    setAmountStr(String(suggested));
+  }, [activeCurrencyDef.code, activeBox?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const transferMemo = `${(siteSettings.siteName || 'GS').replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase()}-${(userEmail || 'USER').split('@')[0].toUpperCase()}`;
 
   const userProofs = paymentProofs.filter((p) => p.userEmail === userEmail || !p.userEmail);
@@ -131,8 +155,11 @@ export function AddFundsPage() {
       return;
     }
     const baseCredit = roundCurrency(convertFromDisplayToBase(entered));
-    if (!Number.isFinite(entered) || entered <= 0 || baseCredit + 0.01 < minDepositBase) {
-      setError(`Minimum manual deposit amount is ${formatPrice(minDepositBase, 2)}.`);
+    const belowDirectMin =
+      (isLocalPkrMethod && activeCurrencyDef.code === 'PKR' && entered + 0.001 < 300) ||
+      (isBinanceMethod && activeCurrencyDef.code === 'USD' && entered + 0.001 < 10);
+    if (!Number.isFinite(entered) || entered <= 0 || belowDirectMin || baseCredit + 0.01 < minDepositBase) {
+      setError(`Minimum deposit amount for ${activeBox?.title || method} is ${minDepositLabel}.`);
       return;
     }
     if (!referenceId.trim()) {
@@ -270,7 +297,7 @@ export function AddFundsPage() {
                 2. Amount Sent ({activeCurrencyDef.code}) — via {activeBox?.title || method}
               </label>
               <span className="text-[11px] font-mono text-[var(--text-muted)]">
-                Min: {formatPrice(minDepositBase, 2)}
+                Min: {minDepositLabel}
               </span>
             </div>
             <input

@@ -7,6 +7,48 @@ import express from "express";
 
 // server/routes/apiRoutes.ts
 import { Router } from "express";
+
+// src/utils/currency.ts
+var SUPPORTED_CURRENCIES = [
+  { code: "USD", name: "US Dollar", symbol: "$", defaultRateFromUsd: 1 },
+  { code: "PKR", name: "Pakistani Rupee", symbol: "Rs ", defaultRateFromUsd: 278.5 },
+  { code: "EUR", name: "Euro", symbol: "\u20AC", defaultRateFromUsd: 0.92 },
+  { code: "GBP", name: "British Pound", symbol: "\xA3", defaultRateFromUsd: 0.79 },
+  { code: "AED", name: "UAE Dirham", symbol: "AED ", defaultRateFromUsd: 3.67 },
+  { code: "INR", name: "Indian Rupee", symbol: "\u20B9", defaultRateFromUsd: 84.2 },
+  { code: "SAR", name: "Saudi Riyal", symbol: "SAR ", defaultRateFromUsd: 3.75 }
+];
+var DEFAULT_CURRENCY_RATES = SUPPORTED_CURRENCIES.reduce(
+  (acc, item) => {
+    acc[item.code] = item.defaultRateFromUsd;
+    return acc;
+  },
+  {}
+);
+function getCurrencyDefinition(code) {
+  const upper = String(code || "USD").trim().toUpperCase();
+  return SUPPORTED_CURRENCIES.find((c) => c.code === upper) ?? SUPPORTED_CURRENCIES[0];
+}
+function getCurrencyRateFromUsd(code, rates) {
+  const def = getCurrencyDefinition(code);
+  const custom = rates?.[def.code];
+  if (typeof custom === "number" && Number.isFinite(custom) && custom > 0) {
+    return custom;
+  }
+  return def.defaultRateFromUsd;
+}
+function convertBetweenCurrencies(amount, fromCurrency, toCurrency, rates) {
+  if (!Number.isFinite(amount)) return 0;
+  const fromCode = getCurrencyDefinition(fromCurrency).code;
+  const toCode = getCurrencyDefinition(toCurrency).code;
+  if (fromCode === toCode) return amount;
+  const fromRate = getCurrencyRateFromUsd(fromCode, rates);
+  const toRate = getCurrencyRateFromUsd(toCode, rates);
+  const inUsd = amount / fromRate;
+  return inUsd * toRate;
+}
+
+// server/routes/apiRoutes.ts
 import rateLimit from "express-rate-limit";
 
 // server/firebaseAdmin.ts
@@ -1256,18 +1298,34 @@ function parseProviderServicesResponse(data) {
     const name = String(rawName).trim().slice(0, 240);
     if (!name) continue;
     const dripFeed = parseBooleanFlag(row.dripfeed ?? row.drip_feed ?? row.dripFeed ?? row.drip_feed_active);
+    const description = String(row.desc ?? row.description ?? row.details ?? "").trim().slice(0, 1e3);
+    const rawAvgCandidate = row.average_time ?? row.avg_time ?? row.avgTime ?? row.delivery_time ?? row.estimated_time ?? row.completion_time ?? row.time ?? row.eta;
+    let avgTime = "";
+    if (rawAvgCandidate !== void 0 && rawAvgCandidate !== null) {
+      const cleaned = String(rawAvgCandidate).trim();
+      if (cleaned && !/^(null|undefined|n\/a|-)$/i.test(cleaned)) {
+        avgTime = cleaned.slice(0, 64);
+      }
+    }
+    if (!avgTime && description) {
+      const descMatch = /(?:average|avg)\s*time\s*[:\-]\s*([^\n\r|•]{2,48})/i.exec(description);
+      if (descMatch && descMatch[1]) {
+        avgTime = descMatch[1].trim().slice(0, 64);
+      }
+    }
     out.push({
       providerServiceId: String(rawSvcId).trim().slice(0, 64),
       name,
       category,
       serviceType: mapProviderServiceType(row.type ?? row.service_type, dripFeed),
-      description: String(row.desc ?? row.description ?? row.details ?? "").trim().slice(0, 1e3),
+      description,
       providerRatePer1000,
       min,
       max,
       refill: parseBooleanFlag(row.refill),
       dripFeed,
-      cancel: parseBooleanFlag(row.cancel)
+      cancel: parseBooleanFlag(row.cancel),
+      ...avgTime ? { avgTime } : {}
     });
   }
   return out;
@@ -1955,24 +2013,6 @@ function invalidateProviderBalanceCache(providerId) {
   }
 }
 
-// src/utils/currency.ts
-var SUPPORTED_CURRENCIES = [
-  { code: "USD", name: "US Dollar", symbol: "$", defaultRateFromUsd: 1 },
-  { code: "PKR", name: "Pakistani Rupee", symbol: "Rs ", defaultRateFromUsd: 278.5 },
-  { code: "EUR", name: "Euro", symbol: "\u20AC", defaultRateFromUsd: 0.92 },
-  { code: "GBP", name: "British Pound", symbol: "\xA3", defaultRateFromUsd: 0.79 },
-  { code: "AED", name: "UAE Dirham", symbol: "AED ", defaultRateFromUsd: 3.67 },
-  { code: "INR", name: "Indian Rupee", symbol: "\u20B9", defaultRateFromUsd: 84.2 },
-  { code: "SAR", name: "Saudi Riyal", symbol: "SAR ", defaultRateFromUsd: 3.75 }
-];
-var DEFAULT_CURRENCY_RATES = SUPPORTED_CURRENCIES.reduce(
-  (acc, item) => {
-    acc[item.code] = item.defaultRateFromUsd;
-    return acc;
-  },
-  {}
-);
-
 // src/data/mockData.ts
 var INITIAL_SERVICES = [
   {
@@ -2365,12 +2405,12 @@ var DEFAULT_SITE_SETTINGS = {
     easyPaisaLabel: "EasyPaisa / SadaPay",
     easyPaisaAccountTitle: "Muhammad Iqrash",
     easyPaisaAccountNumber: "03002023214",
-    easyPaisaQrUrl: "/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM__1__b4490f6d.jpeg",
+    easyPaisaQrUrl: "/assets/easypaisa-qr.png",
     easyPaisaDetails: "Send funds via EasyPaisa or SadaPay to 03002023214 (Account Title: Muhammad Iqrash) or scan the QR code, then attach your transaction ID and screenshot below.",
     binanceLabel: "Binance Pay / USDT",
     binancePayId: "984215036",
     binanceWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
-    binanceQrUrl: "/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM_264f9281.jpeg",
+    binanceQrUrl: "/assets/binance-qr.png",
     binanceDetails: "Send USDT via Binance Pay (Pay ID) or TRC20 network to the wallet address, then attach your Order ID / TXID and receipt below.",
     generalNote: "Manual deposits are verified promptly by our billing desk and credited directly to your wallet."
   }
@@ -3457,7 +3497,12 @@ async function syncAllProviderCatalogsAndPrices(params) {
             updates.autoDisabledReason = "loss_risk";
           }
         }
-        if (Object.keys(updates).length > 1 || rateChanged || lossRisk !== Boolean(s.lossRisk)) {
+        const upAvgTime = up.avgTime ? String(up.avgTime).trim().slice(0, 64) : "";
+        const avgTimeChanged = Boolean(upAvgTime && upAvgTime !== String(s.avgTime || "").trim());
+        if (avgTimeChanged) {
+          updates.avgTime = upAvgTime;
+        }
+        if (Object.keys(updates).length > 1 || rateChanged || avgTimeChanged || lossRisk !== Boolean(s.lossRisk)) {
           updates.updatedAt = FieldValue.serverTimestamp();
           batch.update(sDoc.ref, updates);
         }
@@ -3813,7 +3858,7 @@ var importServicesSchema = z.object({
       marginPercent: z.number().min(0).max(1e4),
       min: z.number().int().min(1).optional(),
       max: z.number().int().min(1).optional(),
-      avgTime: z.string().trim().max(64).optional().default("15 mins"),
+      avgTime: z.string().trim().max(64).optional().default(""),
       refill: z.boolean().optional(),
       dripFeed: z.boolean().optional(),
       cancel: z.boolean().optional(),
@@ -4372,9 +4417,22 @@ apiRouter.post("/payments/proof", requireActiveUser, async (req, res) => {
     const d = parsed.data;
     const settingsSnap = await adminDb.collection("settings").doc("site").get();
     const sData = settingsSnap.data() || {};
-    const minDep = Number(sData.minDeposit ?? 5);
-    if (d.amount < minDep) {
-      res.status(400).json({ error: `Minimum deposit is $${minDep.toFixed(2)}.` });
+    const baseCurrency = String(sData.currency || "USD").trim().toUpperCase();
+    const currencyRates = sData.currencyRates || void 0;
+    const mCheck = d.method.toLowerCase();
+    const isLocalPkrMethod = mCheck.includes("jazz") || mCheck.includes("easy") || mCheck.includes("sada");
+    const isBinanceMethod = mCheck.includes("binance") || mCheck.includes("usdt") || mCheck.includes("trc20");
+    let minDepBase = Number(sData.minDeposit ?? 5);
+    let minDepLabel = `$${minDepBase.toFixed(2)}`;
+    if (isLocalPkrMethod) {
+      minDepBase = convertBetweenCurrencies(300, "PKR", baseCurrency, currencyRates);
+      minDepLabel = "PKR 300";
+    } else if (isBinanceMethod) {
+      minDepBase = convertBetweenCurrencies(10, "USD", baseCurrency, currencyRates);
+      minDepLabel = "$10.00";
+    }
+    if (d.amount + 0.01 < minDepBase) {
+      res.status(400).json({ error: `Minimum deposit for ${d.method} is ${minDepLabel}.` });
       return;
     }
     const methodsCfg = sData.paymentMethods || {};
@@ -5059,7 +5117,8 @@ apiRouter.post("/admin/providers/:id/services/fetch", requirePermission("manageP
         max: svc.max,
         refill: svc.refill,
         dripFeed: svc.dripFeed,
-        cancel: svc.cancel
+        cancel: svc.cancel,
+        avgTime: svc.avgTime || ""
       };
       resultList.push(rawItem);
       if (resultList.length <= 1200) {
@@ -5273,7 +5332,8 @@ apiRouter.post("/provider-gateway/services", requirePermission("manageProviders"
       max: svc.max,
       refill: svc.refill,
       dripFeed: svc.dripFeed,
-      cancel: svc.cancel
+      cancel: svc.cancel,
+      avgTime: svc.avgTime || ""
     }));
     if (providerId) {
       await logProviderApiCall({
@@ -5667,7 +5727,7 @@ apiRouter.post("/admin/services/import", requirePermission("manageServices"), as
           ratePer1000: sellRate,
           min: safeMin,
           max: safeMax,
-          avgTime: item.avgTime || "15 mins",
+          avgTime: item.avgTime || String(rawData?.avgTime || "").trim() || "Not specified",
           refill: item.refill !== void 0 ? Boolean(item.refill) : Boolean(rawData?.refill),
           dripFeed: item.dripFeed !== void 0 ? Boolean(item.dripFeed) : Boolean(rawData?.dripFeed),
           cancel: item.cancel !== void 0 ? Boolean(item.cancel) : Boolean(rawData?.cancel),
