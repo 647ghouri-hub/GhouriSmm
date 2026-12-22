@@ -727,7 +727,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             easyPaisaAccountNumber: isLegacyEasyPaisa
               ? DEFAULT_SITE_SETTINGS.manualPaymentInstructions.easyPaisaAccountNumber
               : String(rawInst.easyPaisaAccountNumber),
-            easyPaisaQrUrl: String(rawInst.easyPaisaQrUrl || ''),
+            easyPaisaQrUrl: String(
+              rawInst.easyPaisaQrUrl || DEFAULT_SITE_SETTINGS.manualPaymentInstructions.easyPaisaQrUrl
+            ),
             easyPaisaDetails: isLegacyEasyPaisa
               ? DEFAULT_SITE_SETTINGS.manualPaymentInstructions.easyPaisaDetails
               : String(rawInst.easyPaisaDetails || DEFAULT_SITE_SETTINGS.manualPaymentInstructions.easyPaisaDetails),
@@ -736,7 +738,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             binanceWalletAddress: String(
               rawInst.binanceWalletAddress || DEFAULT_SITE_SETTINGS.manualPaymentInstructions.binanceWalletAddress
             ),
-            binanceQrUrl: String(rawInst.binanceQrUrl || ''),
+            binanceQrUrl: String(
+              rawInst.binanceQrUrl || DEFAULT_SITE_SETTINGS.manualPaymentInstructions.binanceQrUrl
+            ),
             binanceDetails: String(
               rawInst.binanceDetails || DEFAULT_SITE_SETTINGS.manualPaymentInstructions.binanceDetails
             ),

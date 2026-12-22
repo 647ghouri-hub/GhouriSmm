@@ -464,14 +464,14 @@ export function PaymentMethodSelector({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* Generated QR Placeholder or Uploaded QR */}
+                  {/* EasyPaisa Uploaded QR Code */}
                   <div
                     data-testid="easypaisa-qr-section"
                     className="p-3 rounded-[calc(var(--radius)-4px)] border border-[var(--border)] bg-[var(--surface)] flex flex-col items-center justify-between gap-2.5 text-center"
                   >
                     <div className="w-full flex items-center justify-between text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
                       <span>1. QR Code</span>
-                      <span>{instructions.easyPaisaQrUrl ? 'Scan to Pay' : 'Wallet QR'}</span>
+                      <span>Scan to Pay</span>
                     </div>
                     <button
                       type="button"
@@ -479,31 +479,52 @@ export function PaymentMethodSelector({
                         setZoomModal({
                           title: instructions.easyPaisaLabel || 'EasyPaisa / SadaPay QR',
                           subtitle: `Account: ${easyTitle} · ${easyNum}`,
-                          qrUrl: instructions.easyPaisaQrUrl || undefined,
-                          qrPayload: `easypaisa-sadapay:${easyNum}:${easyTitle}`,
+                          qrUrl:
+                            instructions.easyPaisaQrUrl ||
+                            '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM__1__b4490f6d.jpeg',
                         })
                       }
-                      className="group relative rounded-lg overflow-hidden border border-[var(--border)] bg-white p-2.5 cursor-pointer"
+                      className="group relative rounded-lg border border-[var(--border)] bg-white p-2 cursor-pointer w-full max-w-[200px]"
                       aria-label="Enlarge EasyPaisa / SadaPay QR code"
                     >
-                      {instructions.easyPaisaQrUrl ? (
-                        <img
-                          src={instructions.easyPaisaQrUrl}
-                          alt="EasyPaisa / SadaPay QR Code"
-                          className="w-36 h-36 object-contain mx-auto"
-                        />
-                      ) : (
-                        <GeneratedQrPlaceholder
-                          payload={`easypaisa-sadapay:${easyNum}:${easyTitle}`}
-                          label="EasyPaisa / SadaPay QR Code"
-                          size={140}
-                        />
-                      )}
-                      <span className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] text-[10px]">
-                        <ZoomIn className="w-3 h-3" />
-                        Tap to Enlarge
-                      </span>
+                      <img
+                        src={
+                          instructions.easyPaisaQrUrl ||
+                          '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM__1__b4490f6d.jpeg'
+                        }
+                        alt="EasyPaisa QR Code - Muhammad Iqrash"
+                        className="w-full h-auto object-contain mx-auto block"
+                      />
                     </button>
+                    <div className="flex items-center gap-2 w-full">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setZoomModal({
+                            title: instructions.easyPaisaLabel || 'EasyPaisa / SadaPay QR',
+                            subtitle: `Account: ${easyTitle} · ${easyNum}`,
+                            qrUrl:
+                              instructions.easyPaisaQrUrl ||
+                              '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM__1__b4490f6d.jpeg',
+                          })
+                        }
+                        className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--card-hover)] text-[var(--text)] cursor-pointer"
+                      >
+                        <ZoomIn className="w-3 h-3" />
+                        <span>View Full QR</span>
+                      </button>
+                      <a
+                        href={
+                          instructions.easyPaisaQrUrl ||
+                          '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM__1__b4490f6d.jpeg'
+                        }
+                        download="easypaisa-qr.jpeg"
+                        className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--card-hover)] text-[var(--primary)]"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>Save QR</span>
+                      </a>
+                    </div>
                   </div>
 
                   {/* Account Details */}
@@ -573,14 +594,14 @@ export function PaymentMethodSelector({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* Binance QR Code */}
+                  {/* Binance Uploaded QR Code */}
                   <div
                     data-testid="binance-qr-section"
                     className="p-3 rounded-[calc(var(--radius)-4px)] border border-[var(--border)] bg-[var(--surface)] flex flex-col items-center justify-between gap-2.5 text-center"
                   >
                     <div className="w-full flex items-center justify-between text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
                       <span>1. Binance QR</span>
-                      <span>{instructions.binanceQrUrl ? 'Scan to Pay' : 'Pay QR'}</span>
+                      <span>Scan to Pay</span>
                     </div>
                     <button
                       type="button"
@@ -588,31 +609,52 @@ export function PaymentMethodSelector({
                         setZoomModal({
                           title: instructions.binanceLabel || 'Binance Pay / USDT QR',
                           subtitle: `Pay ID: ${binancePayId} · TRC-20: ${binanceWallet}`,
-                          qrUrl: instructions.binanceQrUrl || undefined,
-                          qrPayload: `binance-pay:${binancePayId}:${binanceWallet}`,
+                          qrUrl:
+                            instructions.binanceQrUrl ||
+                            '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM_264f9281.jpeg',
                         })
                       }
-                      className="group relative rounded-lg overflow-hidden border border-[var(--border)] bg-white p-2.5 cursor-pointer"
+                      className="group relative rounded-lg border border-[var(--border)] bg-white p-2 cursor-pointer w-full max-w-[200px]"
                       aria-label="Enlarge Binance Pay QR code"
                     >
-                      {instructions.binanceQrUrl ? (
-                        <img
-                          src={instructions.binanceQrUrl}
-                          alt="Binance Pay QR Code"
-                          className="w-36 h-36 object-contain mx-auto"
-                        />
-                      ) : (
-                        <GeneratedQrPlaceholder
-                          payload={`binance-pay:${binancePayId}:${binanceWallet}`}
-                          label="Binance Pay / USDT QR Code"
-                          size={140}
-                        />
-                      )}
-                      <span className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] text-[10px]">
-                        <ZoomIn className="w-3 h-3" />
-                        Tap to Enlarge
-                      </span>
+                      <img
+                        src={
+                          instructions.binanceQrUrl ||
+                          '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM_264f9281.jpeg'
+                        }
+                        alt="Binance Pay QR Code - GhouriSmm"
+                        className="w-full h-auto object-contain mx-auto block"
+                      />
                     </button>
+                    <div className="flex items-center gap-2 w-full">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setZoomModal({
+                            title: instructions.binanceLabel || 'Binance Pay / USDT QR',
+                            subtitle: `Pay ID: ${binancePayId} · TRC-20: ${binanceWallet}`,
+                            qrUrl:
+                              instructions.binanceQrUrl ||
+                              '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM_264f9281.jpeg',
+                          })
+                        }
+                        className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--card-hover)] text-[var(--text)] cursor-pointer"
+                      >
+                        <ZoomIn className="w-3 h-3" />
+                        <span>View Full QR</span>
+                      </button>
+                      <a
+                        href={
+                          instructions.binanceQrUrl ||
+                          '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM_264f9281.jpeg'
+                        }
+                        download="binance-pay-qr.jpeg"
+                        className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--card-hover)] text-[var(--primary)]"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>Save QR</span>
+                      </a>
+                    </div>
                   </div>
 
                   {/* Binance Pay ID + TRC20 Wallet */}
@@ -714,12 +756,12 @@ export function PaymentMethodSelector({
       >
         {zoomModal && (
           <div className="space-y-4 text-center">
-            <div className="rounded-[var(--radius)] border border-[var(--border)] bg-white p-3 inline-block mx-auto">
+            <div className="rounded-[var(--radius)] border border-[var(--border)] bg-white p-3 inline-flex items-center justify-center mx-auto max-w-full">
               {zoomModal.qrUrl ? (
                 <img
                   src={zoomModal.qrUrl}
                   alt={zoomModal.title}
-                  className="w-72 max-w-full h-auto mx-auto"
+                  className="max-h-[70vh] w-auto max-w-full h-auto object-contain mx-auto block"
                 />
               ) : (
                 <GeneratedQrPlaceholder
@@ -733,7 +775,11 @@ export function PaymentMethodSelector({
               {zoomModal.qrUrl && (
                 <a
                   href={zoomModal.qrUrl}
-                  download="payment-qr.png"
+                  download={
+                    zoomModal.qrUrl.toLowerCase().includes('.jpeg')
+                      ? 'payment-qr.jpeg'
+                      : 'payment-qr.png'
+                  }
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-[var(--radius)]"
                   style={{ backgroundColor: 'var(--primary)', color: 'var(--primary-fg)' }}
                 >

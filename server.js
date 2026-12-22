@@ -6,7 +6,6 @@ import { fileURLToPath as fileURLToPath3 } from "node:url";
 import express from "express";
 
 // server/routes/apiRoutes.ts
-import crypto3 from "node:crypto";
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
 
@@ -2323,7 +2322,7 @@ var DEFAULT_SITE_SETTINGS = {
   logoUrl: "",
   faviconUrl: "",
   seoTitle: "GhouriSmm \u2014 Next-Gen SMM & Reseller Growth Panel",
-  seoDescription: "Enterprise-grade social media marketing panel with wholesale pricing, instant API fulfillment, real-time analytics, and automated refill protection.",
+  seoDescription: "Scale social growth with GhouriSmm. Automated wholesale SMM services, transparent rates, real-time tracking, and API v2 fulfillment.",
   currency: "USD",
   currencySymbol: "$",
   currencyRates: { ...DEFAULT_CURRENCY_RATES },
@@ -2366,12 +2365,12 @@ var DEFAULT_SITE_SETTINGS = {
     easyPaisaLabel: "EasyPaisa / SadaPay",
     easyPaisaAccountTitle: "Muhammad Iqrash",
     easyPaisaAccountNumber: "03002023214",
-    easyPaisaQrUrl: "",
+    easyPaisaQrUrl: "/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM__1__b4490f6d.jpeg",
     easyPaisaDetails: "Send funds via EasyPaisa or SadaPay to 03002023214 (Account Title: Muhammad Iqrash) or scan the QR code, then attach your transaction ID and screenshot below.",
     binanceLabel: "Binance Pay / USDT",
     binancePayId: "984215036",
     binanceWalletAddress: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
-    binanceQrUrl: "",
+    binanceQrUrl: "/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM_264f9281.jpeg",
     binanceDetails: "Send USDT via Binance Pay (Pay ID) or TRC20 network to the wallet address, then attach your Order ID / TXID and receipt below.",
     generalNote: "Manual deposits are verified promptly by our billing desk and credited directly to your wallet."
   }
@@ -3576,70 +3575,6 @@ async function submitAndAutoCreditPaymentProof(params) {
   });
   return result;
 }
-async function processPaymentWebhookCredit(params) {
-  const cleanRef = params.referenceId.trim();
-  const existingTxnSnap = await adminDb.collection("transactions").where("type", "==", "Deposit").where("referenceId", "==", cleanRef).limit(1).get();
-  if (!existingTxnSnap.empty) {
-    const existing = existingTxnSnap.docs[0].data();
-    return {
-      alreadyProcessed: true,
-      transactionId: existingTxnSnap.docs[0].id,
-      amountCredited: 0,
-      balanceAfter: Number(existing.balanceAfter || 0)
-    };
-  }
-  if (params.proofId) {
-    const proofSnap = await adminDb.collection("paymentProofs").doc(params.proofId).get();
-    if (proofSnap.exists && proofSnap.data()?.status === "Pending") {
-      const reviewRes = await approveOrRejectPaymentProof({
-        proofId: params.proofId,
-        decision: "Approved",
-        adminEmail: "Gateway Webhook",
-        adminUid: "system"
-      });
-      return {
-        alreadyProcessed: false,
-        proofId: params.proofId,
-        amountCredited: reviewRes.amountCredited
-      };
-    }
-  }
-  let targetUid = params.userId?.trim() || "";
-  let targetEmail = params.userEmail?.trim().toLowerCase() || "";
-  if (!targetUid && targetEmail) {
-    const uSnap = await adminDb.collection("users").where("email", "==", targetEmail).limit(1).get();
-    if (!uSnap.empty) {
-      targetUid = uSnap.docs[0].id;
-      targetEmail = String(uSnap.docs[0].data().email || targetEmail);
-    }
-  } else if (targetUid && !targetEmail) {
-    const uDoc = await adminDb.collection("users").doc(targetUid).get();
-    if (uDoc.exists) {
-      targetEmail = String(uDoc.data()?.email || "");
-    }
-  }
-  if (!targetUid) {
-    throw new Error("Could not match payment webhook to a user account.");
-  }
-  const creditRes = await submitAndAutoCreditPaymentProof({
-    userId: targetUid,
-    userEmail: targetEmail,
-    method: params.method,
-    amount: params.amount,
-    referenceId: cleanRef,
-    note: params.note || "Automated payment gateway webhook confirmation.",
-    screenshotLabel: "webhook-verified",
-    reviewedBy: "Gateway Webhook",
-    reason: `Gateway webhook deposit confirmed (${cleanRef})`
-  });
-  return {
-    alreadyProcessed: false,
-    proofId: creditRes.proofId,
-    transactionId: creditRes.transactionId,
-    amountCredited: creditRes.amountCredited,
-    balanceAfter: creditRes.balanceAfter
-  };
-}
 async function approveOrRejectPaymentProof(params) {
   const proofRef = adminDb.collection("paymentProofs").doc(params.proofId);
   const txnRef = adminDb.collection("transactions").doc();
@@ -3985,15 +3920,6 @@ var paymentProofCreateSchema = z.object({
 });
 var paymentReviewSchema = z.object({
   decision: z.enum(["Approved", "Rejected"])
-});
-var paymentWebhookSchema = z.object({
-  userId: z.string().trim().min(1).max(128).optional(),
-  userEmail: z.string().trim().email().max(200).optional(),
-  amount: z.number().positive().max(1e6),
-  method: z.string().trim().min(2).max(80).default("Gateway Webhook"),
-  referenceId: z.string().trim().min(2).max(140),
-  proofId: z.string().trim().min(1).max(128).optional(),
-  note: z.string().trim().max(500).optional().default("Verified payment gateway webhook")
 });
 var hexColorSchema = z.string().trim().regex(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/);
 var settingsUpdateSchema = z.object({
@@ -4522,37 +4448,6 @@ apiRouter.post("/payments/proof", requireActiveUser, async (req, res) => {
     });
   } catch (err) {
     handleServerError(res, err, "Failed to submit payment proof.");
-  }
-});
-apiRouter.post("/payments/webhook", async (req, res) => {
-  const configuredSecret = (process.env.PAYMENT_WEBHOOK_SECRET || "").trim();
-  if (!configuredSecret) {
-    res.status(503).json({
-      error: "WEBHOOK_NOT_CONFIGURED",
-      message: "PAYMENT_WEBHOOK_SECRET is not configured on the server."
-    });
-    return;
-  }
-  const headerSecret = String(req.headers["x-webhook-secret"] || "").trim();
-  const authHeader = String(req.headers.authorization || "").trim();
-  const bearerSecret = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  const providedSecret = headerSecret || bearerSecret;
-  const expectedDigest = crypto3.createHash("sha256").update(configuredSecret).digest();
-  const providedDigest = crypto3.createHash("sha256").update(providedSecret).digest();
-  if (!providedSecret || !crypto3.timingSafeEqual(expectedDigest, providedDigest)) {
-    res.status(401).json({ error: "Unauthorized payment webhook signature." });
-    return;
-  }
-  const parsed = paymentWebhookSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: "Invalid webhook payload.", details: parsed.error.flatten() });
-    return;
-  }
-  try {
-    const result = await processPaymentWebhookCredit(parsed.data);
-    res.json({ ok: true, ...result });
-  } catch (err) {
-    handleServerError(res, err, "Failed to process payment webhook.");
   }
 });
 apiRouter.post("/user/api-key", requireActiveUser, async (req, res) => {
@@ -6852,6 +6747,8 @@ function shouldServeSpaFallback(reqPath) {
     ".webp",
     ".svg",
     ".ico",
+    ".txt",
+    ".xml",
     ".woff",
     ".woff2",
     ".ttf",
@@ -6899,6 +6796,27 @@ async function ensureProductionDist(distDir) {
     return false;
   }
 }
+function resolvePublicOrigin(req) {
+  const configured = process.env.APP_URL?.trim();
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.origin;
+      }
+    } catch {
+    }
+  }
+  const host = req.get("host");
+  if (host && /^[a-zA-Z0-9._:-]+$/.test(host)) {
+    const proto = req.protocol === "https" ? "https" : "http";
+    return `${proto}://${host}`;
+  }
+  return "https://ghourismm.com";
+}
+function escapeAttr(val) {
+  return val.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
 async function startServer() {
   const app2 = express();
   app2.set("trust proxy", 1);
@@ -6919,6 +6837,53 @@ async function startServer() {
   });
   app2.get("/healthz", (_req, res) => {
     res.status(200).send("ok");
+  });
+  app2.get("/robots.txt", (req, res) => {
+    const origin = resolvePublicOrigin(req);
+    res.type("text/plain").setHeader("Cache-Control", "public, max-age=3600").send(
+      [
+        "User-agent: *",
+        "Allow: /",
+        "Allow: /services",
+        "Allow: /terms",
+        "Allow: /privacy",
+        "Allow: /refund-policy",
+        "",
+        "Disallow: /dashboard",
+        "Disallow: /admin",
+        "Disallow: /api",
+        "Disallow: /login",
+        "Disallow: /signup",
+        "Disallow: /forgot-password",
+        "",
+        `Sitemap: ${origin}/sitemap.xml`,
+        ""
+      ].join("\n")
+    );
+  });
+  app2.get("/sitemap.xml", (req, res) => {
+    const origin = escapeAttr(resolvePublicOrigin(req));
+    const urls = [
+      { path: "/", changefreq: "daily", priority: "1.0" },
+      { path: "/services", changefreq: "daily", priority: "0.9" },
+      { path: "/terms", changefreq: "monthly", priority: "0.4" },
+      { path: "/privacy", changefreq: "monthly", priority: "0.4" },
+      { path: "/refund-policy", changefreq: "monthly", priority: "0.4" }
+    ];
+    const xml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+      ...urls.map(
+        (u) => `  <url>
+    <loc>${origin}${u.path}</loc>
+    <changefreq>${u.changefreq}</changefreq>
+    <priority>${u.priority}</priority>
+  </url>`
+      ),
+      "</urlset>",
+      ""
+    ].join("\n");
+    res.type("application/xml").setHeader("Cache-Control", "public, max-age=3600").send(xml);
   });
   app2.use("/api/v2", publicApiV2Router);
   app2.use("/api", apiRouter);
@@ -6959,8 +6924,15 @@ async function startServer() {
       }
       const indexHtml = path3.join(distDir, "index.html");
       if (fs3.existsSync(indexHtml)) {
+        const origin = resolvePublicOrigin(req);
+        const safePath = req.path.startsWith("/") ? req.path : `/${req.path}`;
+        const pageUrl = escapeAttr(`${origin}${safePath}`);
+        const ogImage = escapeAttr(`${origin}/og-cover.jpg`);
+        let html = fs3.readFileSync(indexHtml, "utf8");
+        html = html.replace("</head>", `    <link rel="canonical" href="${pageUrl}" />
+  </head>`).replace('<meta property="og:url" content="/" />', `<meta property="og:url" content="${pageUrl}" />`).replace('<meta property="og:image" content="/og-cover.jpg" />', `<meta property="og:image" content="${ogImage}" />`).replace('<meta name="twitter:image" content="/og-cover.jpg" />', `<meta name="twitter:image" content="${ogImage}" />`);
         res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-        res.sendFile(indexHtml);
+        res.type("text/html").send(html);
       } else {
         res.status(503).type("text/html").send(
           '<!doctype html><html><body style="font-family:system-ui;padding:2rem;background:#f8fafc;color:#0f172a"><h1>App Build Required</h1><p>Static frontend build is missing. Please run <code>npm run build</code> and restart Node.js.</p></body></html>'

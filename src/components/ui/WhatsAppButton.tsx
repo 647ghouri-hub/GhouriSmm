@@ -1,4 +1,5 @@
 import React from 'react';
+import { useLocation } from 'react-router-dom';
 import { useAppState } from '../../context/AppStateContext';
 import { buildWhatsAppHref } from '../../utils/currency';
 
@@ -17,6 +18,8 @@ export function WhatsAppIcon({ className = 'w-4 h-4' }: { className?: string }) 
 
 export function FloatingWhatsAppButton() {
   const { siteSettings } = useAppState();
+  const { pathname } = useLocation();
+  const hideOnMobileNewOrder = pathname === '/dashboard/new-order';
   const phone = siteSettings.whatsappNumber || '+92 341 7444212';
   const href = buildWhatsAppHref(
     phone,
@@ -30,7 +33,9 @@ export function FloatingWhatsAppButton() {
       rel="noopener noreferrer"
       aria-label={`Chat on WhatsApp (${phone})`}
       data-testid="floating-whatsapp-btn"
-      className="fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-40 inline-flex items-center gap-2.5 px-4 py-3 rounded-[var(--radius)] font-semibold text-sm text-white transition-transform hover:scale-[1.02] active:scale-[0.98] border border-black/10"
+      className={`${
+        hideOnMobileNewOrder ? 'hidden sm:inline-flex' : 'inline-flex'
+      } fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-40 items-center gap-2.5 px-4 py-3 rounded-[var(--radius)] font-semibold text-sm text-white transition-transform hover:scale-[1.02] active:scale-[0.98] border border-black/10`}
       style={{
         backgroundColor: '#16A34A',
         boxShadow: 'var(--shadow-lg)',

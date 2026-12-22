@@ -1,0 +1,276 @@
+import type { SmmService } from '../types/smm.ts';
+
+export type CatalogGroupKey =
+  | 'premium'
+  | 'new_updated'
+  | 'facebook'
+  | 'instagram'
+  | 'tiktok'
+  | 'youtube'
+  | 'telegram'
+  | 'whatsapp'
+  | 'other';
+
+export type CatalogFilterKey = 'all' | CatalogGroupKey;
+
+export interface CatalogGroupMeta {
+  key: CatalogGroupKey;
+  label: string;
+  shortLabel: string;
+}
+
+export const CATALOG_GROUPS: CatalogGroupMeta[] = [
+  { key: 'premium', label: 'Premium Services', shortLabel: 'Premium' },
+  { key: 'new_updated', label: 'New/Updated Services', shortLabel: 'New/Updated' },
+  { key: 'facebook', label: 'Facebook', shortLabel: 'Facebook' },
+  { key: 'instagram', label: 'Instagram', shortLabel: 'Instagram' },
+  { key: 'tiktok', label: 'TikTok', shortLabel: 'TikTok' },
+  { key: 'youtube', label: 'YouTube', shortLabel: 'YouTube' },
+  { key: 'telegram', label: 'Telegram', shortLabel: 'Telegram' },
+  { key: 'whatsapp', label: 'WhatsApp', shortLabel: 'WhatsApp' },
+  { key: 'other', label: 'Other Services', shortLabel: 'Other' },
+];
+
+export const MAIN_ICON_FILTERS: Array<{ key: CatalogFilterKey; label: string }> = [
+  { key: 'all', label: 'All' },
+  { key: 'premium', label: 'Premium' },
+  { key: 'facebook', label: 'Facebook' },
+  { key: 'instagram', label: 'Instagram' },
+  { key: 'tiktok', label: 'TikTok' },
+  { key: 'youtube', label: 'YouTube' },
+  { key: 'telegram', label: 'Telegram' },
+  { key: 'whatsapp', label: 'WhatsApp' },
+];
+
+const PREMIUM_REGEX = /\b(premium|vip|exclusive|elite|featured|best\s*seller|bestseller|signature)\b/i;
+const NEW_UPDATED_REGEX = /\b(new|updated|update|latest|fresh|recently\s*added|just\s*added)\b/i;
+
+export function isPremiumService(service: Pick<SmmService, 'category' | 'name'>): boolean {
+  const haystack = `${service.category || ''} ${service.name || ''}`;
+  return PREMIUM_REGEX.test(haystack);
+}
+
+export function isNewOrUpdatedService(
+  service: Pick<SmmService, 'category' | 'name' | 'priceChanged'>
+): boolean {
+  if (service.priceChanged) return true;
+  const haystack = `${service.category || ''} ${service.name || ''}`;
+  return NEW_UPDATED_REGEX.test(haystack);
+}
+
+export function detectPlatformGroup(
+  service: Pick<SmmService, 'category' | 'name'>
+): 'facebook' | 'instagram' | 'tiktok' | 'youtube' | 'telegram' | 'whatsapp' | 'other' {
+  const matchText = (text: string) => {
+    const t = text.toLowerCase();
+    if (/\b(facebook|fb)\b/.test(t) || t.includes('facebook')) return 'facebook' as const;
+    if (/\b(instagram|insta|ig)\b/.test(t) || t.includes('instagram')) return 'instagram' as const;
+    if (/\b(tiktok|tik\s*tok)\b/.test(t) || t.includes('tiktok')) return 'tiktok' as const;
+    if (/\b(youtube|yt)\b/.test(t) || t.includes('youtube')) return 'youtube' as const;
+    if (/\b(telegram|tg)\b/.test(t) || t.includes('telegram')) return 'telegram' as const;
+    if (/\b(whatsapp|whats\s*app)\b/.test(t) || t.includes('whatsapp')) return 'whatsapp' as const;
+    return null;
+  };
+
+  // Prioritize explicit category name first, then fall back to service title
+  return matchText(service.category || '') ?? matchText(service.name || '') ?? 'other';
+}
+
+export function getPrimaryCatalogGroup(
+  service: Pick<SmmService, 'category' | 'name' | 'priceChanged'>
+): CatalogGroupKey {
+  if (isPremiumService(service)) return 'premium';
+  if (isNewOrUpdatedService(service)) return 'new_updated';
+  return detectPlatformGroup(service);
+}
+
+export function serviceMatchesFilter(
+  service: Pick<SmmService, 'category' | 'name' | 'priceChanged'>,
+  filter: CatalogFilterKey
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'premium') return isPremiumService(service);
+  if (filter === 'new_updated') return isNewOrUpdatedService(service);
+  if (filter === 'other') return getPrimaryCatalogGroup(service) === 'other';
+  return detectPlatformGroup(service) === filter;
+}
+
+export interface GroupedCatalogSection {
+  key: CatalogGroupKey;
+  label: string;
+  services: SmmService[];
+}
+
+export function buildCatalogSections(
+  services: SmmService[],
+  filter: CatalogFilterKey = 'all'
+): GroupedCatalogSection[] {
+  const sortItems = (list: SmmService[]) =>
+    [...list].sort((a, b) => {
+      const sa = a.sortOrder ?? 0;
+      const sb = b.sortOrder ?? 0;
+      if (sa !== sb && (sa !== 0 || sb !== 0)) return sa - sb;
+      return a.id - b.id;
+    });
+
+  if (filter !== 'all') {
+    const matched = sortItems(services.filter((s) => serviceMatchesFilter(s, filter)));
+    const meta = CATALOG_GROUPS.find((g) => g.key === filter);
+    if (matched.length === 0 || !meta) return [];
+    return [{ key: meta.key, label: meta.label, services: matched }];
+  }
+
+  const buckets = new Map<CatalogGroupKey, SmmService[]>();
+  for (const g of CATALOG_GROUPS) {
+    buckets.set(g.key, []);
+  }
+  for (const svc of services) {
+    const key = getPrimaryCatalogGroup(svc);
+    buckets.get(key)?.push(svc);
+  }
+
+  const sections: GroupedCatalogSection[] = [];
+  for (const g of CATALOG_GROUPS) {
+    const items = buckets.get(g.key) ?? [];
+    if (items.length > 0) {
+      sections.push({
+        key: g.key,
+        label: g.label,
+        services: sortItems(items),
+      });
+    }
+  }
+  return sections;
+}
+
+export interface RealCategoryOption {
+  name: string;
+  iconKey: CatalogFilterKey;
+  isPremium: boolean;
+  count: number;
+  firstSortOrder: number;
+}
+
+const GROUP_RANK = new Map<CatalogGroupKey, number>(
+  CATALOG_GROUPS.map((g, idx) => [g.key, idx])
+);
+
+const SOCIAL_PLATFORM_FILTERS = new Set<CatalogFilterKey>([
+  'facebook',
+  'instagram',
+  'tiktok',
+  'youtube',
+  'telegram',
+  'whatsapp',
+]);
+
+function sortServicesByOrder(list: SmmService[]): SmmService[] {
+  return [...list].sort((a, b) => {
+    const sa = a.sortOrder ?? 0;
+    const sb = b.sortOrder ?? 0;
+    if (sa !== sb && (sa !== 0 || sb !== 0)) return sa - sb;
+    return a.id - b.id;
+  });
+}
+
+export function buildRealCategoryOptions(
+  services: SmmService[],
+  platformFilter: CatalogFilterKey = 'all'
+): RealCategoryOption[] {
+  const matched = services.filter((s) => serviceMatchesFilter(s, platformFilter));
+  const buckets = new Map<string, SmmService[]>();
+
+  for (const svc of matched) {
+    const rawCat = String(svc.category || '').trim();
+    if (!rawCat) continue;
+    const list = buckets.get(rawCat);
+    if (list) {
+      list.push(svc);
+    } else {
+      buckets.set(rawCat, [svc]);
+    }
+  }
+
+  const options: RealCategoryOption[] = [];
+
+  for (const [name, list] of buckets.entries()) {
+    const sorted = sortServicesByOrder(list);
+    const firstSvc = sorted[0];
+    const firstSortOrder = firstSvc?.sortOrder && firstSvc.sortOrder > 0 ? firstSvc.sortOrder : Number.MAX_SAFE_INTEGER;
+    const categoryIsPremium =
+      isPremiumService({ category: name, name: '' }) ||
+      (sorted.length > 0 && sorted.every((s) => isPremiumService(s)));
+
+    let iconKey: CatalogFilterKey;
+    if (SOCIAL_PLATFORM_FILTERS.has(platformFilter)) {
+      iconKey = platformFilter;
+    } else if (categoryIsPremium) {
+      iconKey = 'premium';
+    } else {
+      const detectedFromCat = detectPlatformGroup({ category: name, name: '' });
+      if (detectedFromCat !== 'other') {
+        iconKey = detectedFromCat;
+      } else if (platformFilter === 'new_updated') {
+        iconKey = 'new_updated';
+      } else if (platformFilter === 'premium') {
+        iconKey = 'premium';
+      } else {
+        const detectedFromFirst = firstSvc ? detectPlatformGroup(firstSvc) : 'other';
+        iconKey =
+          detectedFromFirst !== 'other'
+            ? detectedFromFirst
+            : isNewOrUpdatedService({ category: name, name: '' })
+              ? 'new_updated'
+              : 'other';
+      }
+    }
+
+    options.push({
+      name,
+      iconKey,
+      isPremium: categoryIsPremium,
+      count: sorted.length,
+      firstSortOrder,
+    });
+  }
+
+  options.sort((a, b) => {
+    // 1. Premium categories always appear at the very top
+    if (a.isPremium !== b.isPremium) return a.isPremium ? -1 : 1;
+
+    // 2. When viewing "all", keep catalog group order (Premium -> New/Updated -> FB -> IG -> TikTok -> YT -> TG -> WA -> Other)
+    if (platformFilter === 'all') {
+      const ga = GROUP_RANK.get(a.iconKey as CatalogGroupKey) ?? CATALOG_GROUPS.length;
+      const gb = GROUP_RANK.get(b.iconKey as CatalogGroupKey) ?? CATALOG_GROUPS.length;
+      if (ga !== gb) return ga - gb;
+    }
+
+    // 3. Respect DB ordering, then alphabetical
+    if (a.firstSortOrder !== b.firstSortOrder) return a.firstSortOrder - b.firstSortOrder;
+    return a.name.localeCompare(b.name);
+  });
+
+  return options;
+}
+
+export function getServicesForExactCategory(
+  services: SmmService[],
+  platformFilter: CatalogFilterKey,
+  categoryName: string
+): SmmService[] {
+  const target = String(categoryName || '').trim();
+  if (!target) return [];
+  const matched = services.filter(
+    (s) => serviceMatchesFilter(s, platformFilter) && String(s.category || '').trim() === target
+  );
+  return sortServicesByOrder(matched);
+}
+
+export function shortenServiceName(name: string, maxLen = 46): string {
+  const cleaned = String(name || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, Math.max(12, maxLen - 1)).trimEnd()}…`;
+}
+

@@ -706,7 +706,7 @@ export function AdminSettingsPage() {
                   type="text"
                   value={manualInstructions.easyPaisaQrUrl}
                   onChange={(e) => setManualInstructions((m) => ({ ...m, easyPaisaQrUrl: e.target.value }))}
-                  placeholder="Custom QR URL (optional — auto-generates if empty)"
+                  placeholder="Custom QR URL (optional — uses uploaded EasyPaisa QR by default)"
                   className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-[var(--border)] bg-[var(--card)] text-[var(--text)]"
                 />
               </div>
@@ -749,7 +749,7 @@ export function AdminSettingsPage() {
                   type="text"
                   value={manualInstructions.binanceQrUrl}
                   onChange={(e) => setManualInstructions((m) => ({ ...m, binanceQrUrl: e.target.value }))}
-                  placeholder="Custom QR URL (optional — auto-generates if empty)"
+                  placeholder="Custom QR URL (optional — uses uploaded Binance QR by default)"
                   className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-[var(--border)] bg-[var(--card)] text-[var(--text)]"
                 />
               </div>

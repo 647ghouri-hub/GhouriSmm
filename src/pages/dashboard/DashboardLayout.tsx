@@ -56,6 +56,8 @@ export function DashboardLayout() {
   useEffect(() => {
     if (!profileOpen) return;
     const onDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-profile-trigger="true"]')) return;
       if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
         setProfileOpen(false);
       }
@@ -241,51 +243,79 @@ export function DashboardLayout() {
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-y-auto overscroll-contain">
-        <header className="sticky top-0 z-30 shrink-0 h-16 px-4 sm:px-6 border-b border-[var(--border)] bg-[var(--surface)]/92 backdrop-blur-md flex items-center justify-between gap-4 theme-transition">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileOpen(true)}
-              aria-label="Open navigation drawer"
-              className="lg:hidden p-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] text-[var(--text)] cursor-pointer"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
-            <div className="min-w-0">
-              <div className="text-xs text-[var(--text-muted)] hidden sm:block">
-                Workspace / {currentNav.label}
+        <header className="sticky top-0 z-30 shrink-0 px-3 sm:px-6 py-2.5 sm:py-0 sm:h-16 border-b border-[var(--border)] bg-[var(--surface)]/92 backdrop-blur-md flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4 theme-transition max-w-full">
+          {/* Row 1 on mobile (left side on desktop): Menu button + Title + Mobile quick actions */}
+          <div className="flex items-center justify-between gap-3 min-w-0 w-full sm:w-auto">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => setMobileOpen(true)}
+                aria-label="Open navigation drawer"
+                className="lg:hidden inline-flex items-center justify-center w-9 h-9 shrink-0 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] text-[var(--text)] cursor-pointer"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+              <div className="min-w-0">
+                <div className="text-xs text-[var(--text-muted)] hidden sm:block">
+                  Workspace / {currentNav.label}
+                </div>
+                <h1 className="text-sm sm:text-lg font-display font-bold text-[var(--text)] truncate">
+                  {currentNav.label}
+                </h1>
               </div>
-              <h1 className="text-base sm:text-lg font-display font-bold text-[var(--text)] truncate">
-                {currentNav.label}
-              </h1>
+            </div>
+
+            {/* Mobile right icons (Row 1) so Currency & Balance never touch Menu button */}
+            <div className="flex sm:hidden items-center gap-1.5 shrink-0">
+              <NotificationDropdown />
+              <ThemeSwitcher compact />
+              <button
+                type="button"
+                data-profile-trigger="true"
+                onClick={() => setProfileOpen((o) => !o)}
+                aria-haspopup="menu"
+                aria-expanded={profileOpen}
+                aria-label="User account menu"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--card-hover)] cursor-pointer shrink-0"
+              >
+                <span
+                  className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0"
+                  style={{ background: 'var(--accent-soft)', color: 'var(--primary)' }}
+                >
+                  {initials || 'U'}
+                </span>
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Row 2 on mobile (right side on desktop): Currency + Balance + Desktop actions */}
+          <div className="flex items-center justify-between sm:justify-end gap-2 min-w-0 w-full sm:w-auto sm:shrink-0">
             <CurrencySwitcher compact />
             <Link
               to="/dashboard/add-funds"
               aria-label="Wallet balance, add funds"
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--card-hover)] text-sm font-semibold text-[var(--text)] whitespace-nowrap"
+              data-testid="header-wallet-balance"
+              className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--card-hover)] text-xs sm:text-sm font-semibold text-[var(--text)] min-w-0 max-w-full"
             >
-              <CreditCard className="w-4 h-4 text-[var(--primary)]" />
-              <span className="font-mono tabular-nums">
+              <CreditCard className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[var(--primary)] shrink-0" />
+              <span className="font-mono tabular-nums truncate">
                 {formatPrice(userBalance, 2)}
               </span>
             </Link>
 
-            <NotificationDropdown />
+            <div className="hidden sm:flex items-center gap-2 shrink-0">
+              <NotificationDropdown />
+              <ThemeSwitcher compact />
+            </div>
 
-            <ThemeSwitcher compact />
-
-            <div ref={profileRef} className="relative">
+            <div ref={profileRef} className="sm:relative">
               <button
                 type="button"
                 onClick={() => setProfileOpen((o) => !o)}
                 aria-haspopup="menu"
                 aria-expanded={profileOpen}
                 aria-label="User account menu"
-                className="inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1.5 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--card-hover)] cursor-pointer"
+                className="hidden sm:inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1.5 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--card-hover)] cursor-pointer"
               >
                 <span
                   className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
@@ -307,7 +337,7 @@ export function DashboardLayout() {
                     exit={{ opacity: 0, y: 4, scale: 0.97 }}
                     transition={{ duration: 0.14 }}
                     role="menu"
-                    className="absolute right-0 mt-2 w-56 p-1.5 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] z-50"
+                    className="absolute right-3 sm:right-0 top-[54px] sm:top-auto sm:mt-2 w-56 p-1.5 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] z-50"
                     style={{ boxShadow: 'var(--shadow-lg)' }}
                   >
                     <div className="px-2.5 py-2 border-b border-[var(--border)] mb-1">

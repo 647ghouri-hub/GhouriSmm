@@ -542,13 +542,13 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     easyPaisaLabel: 'EasyPaisa / SadaPay',
     easyPaisaAccountTitle: 'Muhammad Iqrash',
     easyPaisaAccountNumber: '03002023214',
-    easyPaisaQrUrl: '',
+    easyPaisaQrUrl: '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM__1__b4490f6d.jpeg',
     easyPaisaDetails:
       'Send funds via EasyPaisa or SadaPay to 03002023214 (Account Title: Muhammad Iqrash) or scan the QR code, then attach your transaction ID and screenshot below.',
     binanceLabel: 'Binance Pay / USDT',
     binancePayId: '984215036',
     binanceWalletAddress: 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE',
-    binanceQrUrl: '',
+    binanceQrUrl: '/assets/aistudio/WhatsApp_Image_2026-12-22_at_10.32.16_PM_264f9281.jpeg',
     binanceDetails:
       'Send USDT via Binance Pay (Pay ID) or TRC20 network to the wallet address, then attach your Order ID / TXID and receipt below.',
     generalNote: 'Manual deposits are verified promptly by our billing desk and credited directly to your wallet.',
