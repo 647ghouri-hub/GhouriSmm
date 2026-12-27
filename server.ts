@@ -215,10 +215,10 @@ async function startServer() {
         const ogImage = escapeAttr(`${origin}/og-cover.jpg`);
         let html = fs.readFileSync(indexHtml, 'utf8');
         html = html
-          .replace('</head>', `    <link rel="canonical" href="${pageUrl}" />\n  </head>`)
-          .replace('<meta property="og:url" content="/" />', `<meta property="og:url" content="${pageUrl}" />`)
-          .replace('<meta property="og:image" content="/og-cover.jpg" />', `<meta property="og:image" content="${ogImage}" />`)
-          .replace('<meta name="twitter:image" content="/og-cover.jpg" />', `<meta name="twitter:image" content="${ogImage}" />`);
+          .replace(/<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i, `<link rel="canonical" href="${pageUrl}" />`)
+          .replace(/<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:url" content="${pageUrl}" />`)
+          .replace(/<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:image" content="${ogImage}" />`)
+          .replace(/<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:image" content="${ogImage}" />`);
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.type('text/html').send(html);
       } else {

@@ -1602,6 +1602,20 @@ export async function ensureDefaultSettingsAndCatalog(): Promise<void> {
     const existing = settingsSnap.data();
     const patch: Record<string, unknown> = {};
     if (existing?.siteName === 'SocialPulse') patch.siteName = 'GhouriSmm';
+    if (
+      !existing?.seoTitle ||
+      existing?.seoTitle === 'GhouriSmm — Next-Gen SMM & Reseller Growth Panel' ||
+      existing?.seoTitle === 'SocialPulse — Next-Gen SMM & Reseller Growth Panel'
+    ) {
+      patch.seoTitle = DEFAULT_SITE_SETTINGS.seoTitle;
+    }
+    if (
+      !existing?.seoDescription ||
+      String(existing.seoDescription).startsWith('Enterprise-grade social media marketing panel') ||
+      String(existing.seoDescription).startsWith('Scale social growth with GhouriSmm.')
+    ) {
+      patch.seoDescription = DEFAULT_SITE_SETTINGS.seoDescription;
+    }
     if (existing?.supportEmail === 'desk@socialpulse.io') patch.supportEmail = 'desk@ghourismm.com';
     if (!existing?.currencySymbol) patch.currencySymbol = '$';
     if (!existing?.currencyRates) patch.currencyRates = DEFAULT_SITE_SETTINGS.currencyRates;

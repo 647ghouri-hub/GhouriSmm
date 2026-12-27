@@ -43,6 +43,45 @@ function upsertStructuredData(payload: Record<string, unknown>) {
   script.textContent = JSON.stringify(payload);
 }
 
+const GLOBAL_SEO_TITLE = 'GhouriSMM — Global Cheap SMM Panel for USA, UK & Worldwide';
+const GLOBAL_SEO_DESCRIPTION =
+  'GhouriSMM is the best SMM panel for USA, UK & worldwide growth. Buy Instagram followers, TikTok views & YouTube subscribers at cheap wholesale rates.';
+const GLOBAL_SEO_KEYWORDS =
+  'GhouriSMM, global SMM panel, cheap SMM panel, best SMM panel USA UK, buy Instagram followers, TikTok views, YouTube subscribers, wholesale SMM panel';
+
+const LEGACY_TITLES = new Set([
+  'GhouriSmm — Next-Gen SMM & Reseller Growth Panel',
+  'SocialPulse — Next-Gen SMM & Reseller Growth Panel',
+]);
+const LEGACY_DESCRIPTIONS = new Set([
+  'Enterprise-grade social media marketing panel with wholesale pricing, instant API fulfillment, real-time analytics, and automated refill protection.',
+  'Scale social growth with GhouriSmm. Automated wholesale SMM services, transparent rates, real-time tracking, and API v2 fulfillment.',
+]);
+const EXCLUDED_SEO_REGEX = /\b(pakistan|jazzcash|easypaisa|sadapay|raast)\b/i;
+
+const GLOBAL_FAQ_ITEMS = [
+  {
+    question: 'What is GhouriSMM?',
+    answer:
+      'GhouriSMM is a global cheap SMM panel built for creators, agencies, and resellers in the USA, UK, and worldwide to manage social media marketing campaigns in one dashboard.',
+  },
+  {
+    question: 'Which social media services can I buy on GhouriSMM?',
+    answer:
+      'You can buy Instagram followers, likes, and reels views, TikTok views and followers, YouTube subscribers and watch hours, Telegram members, Facebook engagement, and more at wholesale rates.',
+  },
+  {
+    question: 'Is GhouriSMM available for USA, UK, and international customers?',
+    answer:
+      'Yes. GhouriSMM serves customers across the USA, UK, Europe, and worldwide with multi-currency pricing, automated order tracking, and 24/7 support.',
+  },
+  {
+    question: 'How fast do orders start and do services include refill guarantees?',
+    answer:
+      'Each service displays its synced average delivery time, minimum and maximum limits, and refill policy directly on the order page before you confirm payment.',
+  },
+];
+
 export function SeoManager() {
   const location = useLocation();
   const { siteSettings, cmsConfig, services } = useAppState();
@@ -50,17 +89,23 @@ export function SeoManager() {
   useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
-    const brand = (siteSettings.siteName || 'GhouriSmm').trim();
+    const rawBrand = (siteSettings.siteName || 'GhouriSMM').trim();
+    const brand = rawBrand.toLowerCase() === 'ghourismm' ? 'GhouriSMM' : rawBrand;
     const origin = window.location.origin;
     const pathname = location.pathname || '/';
     const canonicalUrl = `${origin}${pathname}`;
     const ogImageUrl = `${origin}/og-cover.jpg`;
 
+    const savedTitle = siteSettings.seoTitle?.trim() || '';
+    const savedDesc = siteSettings.seoDescription?.trim() || '';
     const defaultHomeTitle =
-      siteSettings.seoTitle?.trim() || `${brand} — Next-Gen SMM & Reseller Growth Panel`;
+      savedTitle && !LEGACY_TITLES.has(savedTitle) && !EXCLUDED_SEO_REGEX.test(savedTitle)
+        ? savedTitle
+        : GLOBAL_SEO_TITLE;
     const defaultHomeDesc =
-      siteSettings.seoDescription?.trim() ||
-      `Scale social growth with ${brand}. Automated wholesale SMM services, transparent rates, real-time tracking, and API v2 fulfillment.`;
+      savedDesc && !LEGACY_DESCRIPTIONS.has(savedDesc) && !EXCLUDED_SEO_REGEX.test(savedDesc)
+        ? savedDesc
+        : GLOBAL_SEO_DESCRIPTION;
 
     let config: RouteSeoConfig;
 
@@ -73,8 +118,8 @@ export function SeoManager() {
       };
     } else if (pathname === '/services') {
       config = {
-        title: `${brand} Services & Wholesale SMM Rate Card`,
-        description: `Browse live wholesale social media marketing services and instant API rates across Instagram, TikTok, YouTube, Telegram, Facebook, and X.`,
+        title: `${brand} Services — Buy Instagram Followers, TikTok Views & More`,
+        description: `Browse live wholesale rates on ${brand}, the global cheap SMM panel for USA, UK & worldwide. Buy Instagram followers, TikTok views & YouTube subscribers.`,
         robots: 'index, follow',
         ogType: 'website',
       };
@@ -147,6 +192,7 @@ export function SeoManager() {
     upsertCanonical(canonicalUrl);
 
     upsertMeta('name', 'description', config.description);
+    upsertMeta('name', 'keywords', GLOBAL_SEO_KEYWORDS);
     upsertMeta('name', 'robots', config.robots);
 
     upsertMeta('property', 'og:type', config.ogType);
@@ -155,7 +201,7 @@ export function SeoManager() {
     upsertMeta('property', 'og:description', config.description);
     upsertMeta('property', 'og:url', canonicalUrl);
     upsertMeta('property', 'og:image', ogImageUrl);
-    upsertMeta('property', 'og:image:alt', `${brand} Automated Social Media Marketing & Reseller Panel`);
+    upsertMeta('property', 'og:image:alt', `${brand} — Global Cheap SMM Panel for USA, UK & Worldwide`);
 
     upsertMeta('name', 'twitter:card', 'summary_large_image');
     upsertMeta('name', 'twitter:title', config.title);
@@ -163,23 +209,32 @@ export function SeoManager() {
     upsertMeta('name', 'twitter:image', ogImageUrl);
 
     if (pathname === '/') {
-      const faqItems = (cmsConfig.faqs || [])
-        .filter((f) => f.question?.trim() && f.answer?.trim())
-        .map((f) => ({
-          '@type': 'Question',
-          name: f.question.trim(),
-          acceptedAnswer: {
-            '@type': 'Answer',
-            text: f.answer.trim(),
-          },
-        }));
+      const cmsFaqClean = (cmsConfig.faqs || []).filter(
+        (f) =>
+          f.question?.trim() &&
+          f.answer?.trim() &&
+          !EXCLUDED_SEO_REGEX.test(f.question) &&
+          !EXCLUDED_SEO_REGEX.test(f.answer)
+      );
+      const faqSource = cmsFaqClean.length >= 3 ? cmsFaqClean : GLOBAL_FAQ_ITEMS;
+      const faqItems = faqSource.map((f) => ({
+        '@type': 'Question',
+        name: f.question.trim(),
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: f.answer.trim(),
+        },
+      }));
 
       const graph: Record<string, unknown>[] = [
         {
           '@type': 'Organization',
           name: brand,
+          alternateName: `${brand} Global SMM Panel`,
           url: origin,
           logo: `${origin}/apple-touch-icon.jpg`,
+          description: `${brand} is a Global SMM Panel offering affordable social media marketing services for USA, UK, and worldwide creators, brands, and resellers.`,
+          areaServed: ['US', 'GB', 'Worldwide'],
           email: siteSettings.supportEmail || undefined,
         },
         {
@@ -199,6 +254,7 @@ export function SeoManager() {
           applicationCategory: 'BusinessApplication',
           operatingSystem: 'All',
           description: config.description,
+          areaServed: ['US', 'GB', 'Worldwide'],
           offers: {
             '@type': 'Offer',
             price: '0',

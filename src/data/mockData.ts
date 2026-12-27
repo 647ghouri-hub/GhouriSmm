@@ -498,9 +498,9 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   siteName: 'GhouriSmm',
   logoUrl: '',
   faviconUrl: '',
-  seoTitle: 'GhouriSmm — Next-Gen SMM & Reseller Growth Panel',
+  seoTitle: 'GhouriSMM — Global Cheap SMM Panel for USA, UK & Worldwide',
   seoDescription:
-    'Scale social growth with GhouriSmm. Automated wholesale SMM services, transparent rates, real-time tracking, and API v2 fulfillment.',
+    'GhouriSMM is the best SMM panel for USA, UK & worldwide growth. Buy Instagram followers, TikTok views & YouTube subscribers at cheap wholesale rates.',
   currency: 'USD',
   currencySymbol: '$',
   currencyRates: { ...DEFAULT_CURRENCY_RATES },
