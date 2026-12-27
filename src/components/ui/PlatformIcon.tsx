@@ -1,11 +1,13 @@
 import React from 'react';
-import { Crown, Globe, Layers, Sparkles } from 'lucide-react';
+import { CreditCard, Crown, Globe, Layers, ShieldCheck, Sparkles } from 'lucide-react';
 import type { PlatformId } from '../../types/smm';
 import type { CatalogFilterKey } from '../../utils/catalog';
 
 function normalizeKey(value: string): string {
   const lower = String(value || '').trim().toLowerCase();
   if (lower === 'all') return 'all';
+  if (lower === 'premium_vpn' || lower.includes('vpn')) return 'premium_vpn';
+  if (lower === 'subscriptions' || lower.includes('subscrip')) return 'subscriptions';
   if (lower.includes('premium') || lower.includes('vip')) return 'premium';
   if (lower.includes('new') || lower.includes('update')) return 'new_updated';
   if (lower.includes('facebook') || lower === 'fb') return 'facebook';
@@ -43,6 +45,28 @@ export function BrandIcon({
           aria-hidden="true"
         >
           <Crown className="w-[62%] h-[62%]" />
+        </span>
+      );
+
+    case 'premium_vpn':
+      return (
+        <span
+          className={`inline-flex items-center justify-center rounded-lg shrink-0 ${className}`}
+          style={{ background: 'linear-gradient(135deg, #2563EB 0%, #4F46E5 100%)', color: '#FFFFFF' }}
+          aria-hidden="true"
+        >
+          <ShieldCheck className="w-[62%] h-[62%]" />
+        </span>
+      );
+
+    case 'subscriptions':
+      return (
+        <span
+          className={`inline-flex items-center justify-center rounded-lg shrink-0 ${className}`}
+          style={{ background: 'linear-gradient(135deg, #8B5CF6 0%, #6D28D9 100%)', color: '#FFFFFF' }}
+          aria-hidden="true"
+        >
+          <CreditCard className="w-[62%] h-[62%]" />
         </span>
       );
 

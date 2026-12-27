@@ -1696,6 +1696,23 @@ export async function ensureDefaultSettingsAndCatalog(): Promise<void> {
       });
     }
     await batch.commit();
+  } else {
+    const existingCatsSnap = await adminDb.collection('categories').limit(200).get();
+    const hasSubscriptions = existingCatsSnap.docs.some((docSnap) =>
+      String(docSnap.data()?.name || '').trim().toLowerCase().includes('subscrip')
+    );
+    if (!hasSubscriptions) {
+      await adminDb.collection('categories').doc('cat_subscriptions').set({
+        id: 'cat_subscriptions',
+        name: 'Subscriptions',
+        slug: 'subscriptions',
+        icon: 'CreditCard',
+        sortOrder: 3,
+        defaultMarginPercent: 60,
+        enabled: true,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
   }
 
   if (svcsSnap.empty) {

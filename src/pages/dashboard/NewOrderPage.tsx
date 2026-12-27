@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -138,6 +138,8 @@ export function NewOrderPage() {
     const coreKeys: CatalogFilterKey[] = [
       'all',
       'premium',
+      'premium_vpn',
+      'subscriptions',
       'facebook',
       'instagram',
       'tiktok',
@@ -148,11 +150,13 @@ export function NewOrderPage() {
     const hasNewUpdated = enabledServices.some((s) => serviceMatchesFilter(s, 'new_updated'));
     const hasOther = enabledServices.some((s) => serviceMatchesFilter(s, 'other'));
     const keys: CatalogFilterKey[] = [...coreKeys];
-    if (hasNewUpdated) keys.splice(2, 0, 'new_updated');
+    if (hasNewUpdated) keys.splice(4, 0, 'new_updated');
     if (hasOther) keys.push('other');
 
     return keys.map((key) => {
       if (key === 'all') return { key: 'all', label: 'All Services' };
+      if (key === 'premium_vpn') return { key: 'premium_vpn', label: 'Premium VPNs' };
+      if (key === 'subscriptions') return { key: 'subscriptions', label: 'Subscriptions' };
       const meta = CATALOG_GROUPS.find((g) => g.key === key);
       return { key, label: meta?.label || key };
     });
@@ -188,6 +192,10 @@ export function NewOrderPage() {
   const idempotencyKeyRef = useRef<string>('');
   const categoryDropdownRef = useRef<HTMLDivElement>(null);
   const serviceDropdownRef = useRef<HTMLDivElement>(null);
+  const categoryListRef = useRef<HTMLDivElement>(null);
+  const serviceListRef = useRef<HTMLDivElement>(null);
+  const categoryScrollByPlatformRef = useRef<Record<string, number>>({});
+  const serviceScrollByCategoryRef = useRef<Record<string, number>>({});
 
   const genKey = () =>
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -282,6 +290,42 @@ export function NewOrderPage() {
     );
   }, [normalizedQuery, categoryServices, enabledServices]);
 
+  const serviceScrollKey = normalizedQuery
+    ? `__search__:${normalizedQuery}`
+    : `${activePlatform}::${effectiveCategoryName}`;
+
+  // Restore Category dropdown scroll position before paint so users stay at the exact section (e.g. Instagram)
+  useLayoutEffect(() => {
+    if (!categoryOpen) return;
+    const listEl = categoryListRef.current;
+    if (!listEl) return;
+    const saved = categoryScrollByPlatformRef.current[activePlatform];
+    if (typeof saved === 'number') {
+      listEl.scrollTop = saved;
+      return;
+    }
+    const activeEl = listEl.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (activeEl) {
+      listEl.scrollTop = Math.max(0, activeEl.offsetTop - listEl.clientHeight / 2 + activeEl.offsetHeight / 2);
+    }
+  }, [categoryOpen, activePlatform]);
+
+  // Restore Service dropdown scroll position before paint when reopening the same category list
+  useLayoutEffect(() => {
+    if (!serviceOpen) return;
+    const listEl = serviceListRef.current;
+    if (!listEl) return;
+    const saved = serviceScrollByCategoryRef.current[serviceScrollKey];
+    if (typeof saved === 'number') {
+      listEl.scrollTop = saved;
+      return;
+    }
+    const activeEl = listEl.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (activeEl) {
+      listEl.scrollTop = Math.max(0, activeEl.offsetTop - listEl.clientHeight / 2 + activeEl.offsetHeight / 2);
+    }
+  }, [serviceOpen, serviceScrollKey]);
+
   // Keep selected service valid inside current exact category list (when not searching)
   useEffect(() => {
     if (normalizedQuery) return;
@@ -316,6 +360,9 @@ export function NewOrderPage() {
   };
 
   const selectCategory = (nextCatName: string) => {
+    if (categoryListRef.current) {
+      categoryScrollByPlatformRef.current[activePlatform] = categoryListRef.current.scrollTop;
+    }
     setActiveCategory(nextCatName);
     setCategoryOpen(false);
     setServiceOpen(false);
@@ -331,6 +378,9 @@ export function NewOrderPage() {
   };
 
   const selectService = (id: number) => {
+    if (serviceListRef.current) {
+      serviceScrollByCategoryRef.current[serviceScrollKey] = serviceListRef.current.scrollTop;
+    }
     const nextSvc = enabledServices.find((s) => s.id === id);
     if (id !== serviceId) {
       setLink('');
@@ -539,9 +589,13 @@ export function NewOrderPage() {
 
             {categoryOpen && (
               <div
+                ref={categoryListRef}
                 role="listbox"
                 aria-label="Category list"
                 data-testid="category-dropdown-list"
+                onScroll={(e) => {
+                  categoryScrollByPlatformRef.current[activePlatform] = e.currentTarget.scrollTop;
+                }}
                 className="absolute left-0 right-0 mt-1.5 max-h-72 overflow-y-auto overscroll-contain rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] py-1 divide-y divide-[var(--border)]/50"
                 style={{ boxShadow: 'var(--shadow-lg)' }}
               >
@@ -625,9 +679,13 @@ export function NewOrderPage() {
 
             {serviceOpen && (
               <div
+                ref={serviceListRef}
                 role="listbox"
                 aria-label="Service list"
                 data-testid="service-dropdown-list"
+                onScroll={(e) => {
+                  serviceScrollByCategoryRef.current[serviceScrollKey] = e.currentTarget.scrollTop;
+                }}
                 className="absolute left-0 right-0 mt-1.5 max-h-80 overflow-y-auto overscroll-contain rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] py-1 divide-y divide-[var(--border)]"
                 style={{ boxShadow: 'var(--shadow-lg)' }}
               >

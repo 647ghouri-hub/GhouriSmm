@@ -109,7 +109,7 @@ test('shortenServiceName trims long names cleanly without overflowing', () => {
   assert.ok(long.endsWith('…'));
 });
 
-test('buildRealCategoryOptions pins Cheapest, Best, Premium VPN, and Premium Services at the very top', () => {
+test('buildRealCategoryOptions pins Cheapest, Best, Premium VPN, Premium Services, and Subscriptions at the very top', () => {
   const list: SmmService[] = [
     makeService({ id: 1, category: 'Instagram Followers', name: 'IG Followers', sortOrder: 1 }),
     makeService({ id: 2, category: 'Premium Services', name: 'VIP Package', sortOrder: 50 }),
@@ -117,14 +117,46 @@ test('buildRealCategoryOptions pins Cheapest, Best, Premium VPN, and Premium Ser
     makeService({ id: 4, category: 'Best Services', name: 'Top TikTok Views', sortOrder: 30 }),
     makeService({ id: 5, category: 'Cheapest Services', name: 'Economy Likes', sortOrder: 20 }),
     makeService({ id: 6, category: 'Facebook Likes', name: 'FB Likes', sortOrder: 2 }),
+    makeService({ id: 7, category: 'Subscriptions', name: 'Netflix 1 Month', sortOrder: 60 }),
+    makeService({ id: 8, category: 'Spotify Premium Plays', name: 'Spotify Plays', sortOrder: 70 }),
   ];
 
-  const ordered = buildRealCategoryOptions(list, 'all').map((c) => c.name);
-  assert.deepEqual(ordered.slice(0, 4), [
+  const options = buildRealCategoryOptions(list, 'all');
+  const ordered = options.map((c) => c.name);
+  assert.deepEqual(ordered.slice(0, 5), [
     'Cheapest Services',
     'Best Services',
     'Premium VPN',
     'Premium Services',
+    'Subscriptions',
   ]);
-  assert.deepEqual(ordered.slice(4), ['Facebook Likes', 'Instagram Followers']);
+  assert.equal(options[2].iconKey, 'premium_vpn');
+  assert.equal(options[4].iconKey, 'subscriptions');
+  assert.equal(serviceMatchesFilter(list[2], 'premium_vpn'), true);
+  assert.equal(serviceMatchesFilter(list[6], 'subscriptions'), true);
+  assert.equal(serviceMatchesFilter(list[7], 'subscriptions'), false);
+});
+
+test('service ID 7710 (Free TikTok Views) is pinned at the very top', () => {
+  const list: SmmService[] = [
+    makeService({ id: 100, category: '⭐Cheapest Service⭐', name: 'Cheap Likes', sortOrder: 1 }),
+    makeService({ id: 200, category: 'Premium Services', name: 'VIP Pack', sortOrder: 2 }),
+    makeService({ id: 300, category: 'TikTok Views', name: 'TikTok Fast Views', sortOrder: 3 }),
+    makeService({
+      id: 7710,
+      category: '100 FREE Views [ Limited Time ]',
+      name: 'TikTok Views',
+      sortOrder: 1705,
+    }),
+  ];
+
+  const allCats = buildRealCategoryOptions(list, 'all');
+  assert.equal(allCats[0].name, '100 FREE Views [ Limited Time ]');
+  assert.equal(allCats[0].iconKey, 'tiktok');
+  assert.equal(allCats[1].name, '⭐Cheapest Service⭐');
+
+  const tiktokCats = buildRealCategoryOptions(list, 'tiktok');
+  assert.equal(tiktokCats[0].name, '100 FREE Views [ Limited Time ]');
+  const sections = buildCatalogSections(list, 'tiktok');
+  assert.equal(sections[0].services[0].id, 7710);
 });

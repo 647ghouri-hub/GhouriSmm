@@ -6,6 +6,7 @@ import { PlatformIcon } from '../../components/ui/PlatformIcon';
 import { useAppState } from '../../context/AppStateContext';
 import { PLATFORMS } from '../../data/mockData';
 import { SmmService } from '../../types/smm';
+import { getTopPriorityRank } from '../../utils/catalog';
 import { filterServices, paginateItems } from '../../utils/smm';
 
 export function DashboardServicesPage() {
@@ -31,13 +32,19 @@ export function DashboardServicesPage() {
         ordered.push(s.category);
       }
     }
-    return ordered.length > 0 ? ordered : PLATFORMS;
+    const list = ordered.length > 0 ? ordered : [...PLATFORMS];
+    return [...list].sort((a, b) => {
+      const ra = getTopPriorityRank({ category: a, name: '' });
+      const rb = getTopPriorityRank({ category: b, name: '' });
+      if (ra !== rb) return ra - rb;
+      return 0;
+    });
   }, [categories, visibleServices]);
 
-  const filtered = useMemo(
-    () => filterServices(visibleServices, query, category, true),
-    [visibleServices, query, category]
-  );
+  const filtered = useMemo(() => {
+    const list = filterServices(visibleServices, query, category, true);
+    return [...list].sort((a, b) => getTopPriorityRank(a) - getTopPriorityRank(b));
+  }, [visibleServices, query, category]);
 
   const paged = useMemo(() => paginateItems(filtered, page, 8), [filtered, page]);
 

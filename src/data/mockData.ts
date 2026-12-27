@@ -483,12 +483,15 @@ export const FAQS = [
 ];
 
 export const DEFAULT_CATEGORIES: ServiceCategory[] = [
-  { id: 'cat_instagram', name: 'Instagram', slug: 'instagram', icon: 'Camera', sortOrder: 1, defaultMarginPercent: 60, enabled: true },
-  { id: 'cat_tiktok', name: 'TikTok', slug: 'tiktok', icon: 'Music2', sortOrder: 2, defaultMarginPercent: 60, enabled: true },
-  { id: 'cat_youtube', name: 'YouTube', slug: 'youtube', icon: 'Play', sortOrder: 3, defaultMarginPercent: 60, enabled: true },
-  { id: 'cat_facebook', name: 'Facebook', slug: 'facebook', icon: 'Share2', sortOrder: 4, defaultMarginPercent: 60, enabled: true },
-  { id: 'cat_telegram', name: 'Telegram', slug: 'telegram', icon: 'Send', sortOrder: 5, defaultMarginPercent: 60, enabled: true },
-  { id: 'cat_x', name: 'X', slug: 'x', icon: 'AtSign', sortOrder: 6, defaultMarginPercent: 60, enabled: true },
+  { id: 'cat_premium_services', name: 'Premium Services', slug: 'premium-services', icon: 'Crown', sortOrder: 1, defaultMarginPercent: 60, enabled: true },
+  { id: 'cat_premium_vpn', name: 'Premium Vpn', slug: 'premium-vpn', icon: 'ShieldCheck', sortOrder: 2, defaultMarginPercent: 60, enabled: true },
+  { id: 'cat_subscriptions', name: 'Subscriptions', slug: 'subscriptions', icon: 'CreditCard', sortOrder: 3, defaultMarginPercent: 60, enabled: true },
+  { id: 'cat_instagram', name: 'Instagram', slug: 'instagram', icon: 'Camera', sortOrder: 4, defaultMarginPercent: 60, enabled: true },
+  { id: 'cat_tiktok', name: 'TikTok', slug: 'tiktok', icon: 'Music2', sortOrder: 5, defaultMarginPercent: 60, enabled: true },
+  { id: 'cat_youtube', name: 'YouTube', slug: 'youtube', icon: 'Play', sortOrder: 6, defaultMarginPercent: 60, enabled: true },
+  { id: 'cat_facebook', name: 'Facebook', slug: 'facebook', icon: 'Share2', sortOrder: 7, defaultMarginPercent: 60, enabled: true },
+  { id: 'cat_telegram', name: 'Telegram', slug: 'telegram', icon: 'Send', sortOrder: 8, defaultMarginPercent: 60, enabled: true },
+  { id: 'cat_x', name: 'X', slug: 'x', icon: 'AtSign', sortOrder: 9, defaultMarginPercent: 60, enabled: true },
 ];
 
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
