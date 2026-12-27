@@ -28,6 +28,7 @@ import {
   type CatalogFilterKey,
 } from '../../utils/catalog';
 import { buildWhatsAppHref } from '../../utils/currency';
+import { formatAvgTimeWithUnit } from '../../utils/providerParser';
 import {
   calculateOrderCharge,
   parseCustomComments,
@@ -40,22 +41,48 @@ interface PlatformIconOption {
   label: string;
 }
 
-const PREMIUM_WHATSAPP_PATTERN =
-  /\b(vpn|nord\s*vpn|express\s*vpn|surfshark|proton\s*vpn|cyberghost|netflix|spotify|canva|chatgpt|openai|prime\s*video|disney|adobe|grammarly|capcut|subscription|streaming)\b/i;
+function isManualFulfillmentService(service?: { isManual?: boolean; providerId?: string }): boolean {
+  if (!service) return false;
+  if (service.providerId === 'manual') return true;
+  return Boolean(service.isManual === true && service.providerId !== 'seed_local');
+}
 
-function getLinkPlaceholderForService(service?: { category: string; name: string }): string {
+function getLinkPlaceholderForService(service?: {
+  category: string;
+  name: string;
+  isManual?: boolean;
+  providerId?: string;
+}): string {
   if (!service) return 'https://yourlink.com';
-  const combined = `${service.category || ''} ${service.name || ''}`;
-  const platform = detectPlatformGroup(service);
 
-  if (
-    PREMIUM_WHATSAPP_PATTERN.test(combined) ||
-    /\bpremium\s+(vpn|services?|apps?|subscriptions?|accounts?|tools?)\b/i.test(service.category || '') ||
-    (platform === 'other' && isPremiumService(service))
-  ) {
+  // ONLY manual fulfillment services use WhatsApp number instead of a link
+  if (isManualFulfillmentService(service)) {
     return 'Your WhatsApp Number';
   }
 
+  const combined = `${service.category || ''} ${service.name || ''}`.toLowerCase();
+
+  // Specific API platform sample links
+  if (/\bspotify\b/.test(combined)) {
+    if (/\b(playlist)\b/.test(combined)) return 'https://open.spotify.com/playlist/yourplaylist';
+    if (/\b(album)\b/.test(combined)) return 'https://open.spotify.com/album/youralbum';
+    if (/\b(artist|monthly\s*listeners?|followers?)\b/.test(combined)) return 'https://open.spotify.com/artist/yourartist';
+    return 'https://open.spotify.com/track/yourtrack';
+  }
+  if (/\b(twitter|x\.com)\b/.test(combined) || /\bx\s+(followers|likes|views|retweets|comments|reposts)\b/.test(combined)) {
+    return 'https://x.com/yourusername';
+  }
+  if (/\bsoundcloud\b/.test(combined)) return 'https://soundcloud.com/yourusername';
+  if (/\bdiscord\b/.test(combined)) return 'https://discord.gg/yourinvite';
+  if (/\blinkedin\b/.test(combined)) return 'https://linkedin.com/in/yourprofile';
+  if (/\btwitch\b/.test(combined)) return 'https://twitch.tv/yourchannel';
+  if (/\bsnapchat\b/.test(combined)) return 'https://snapchat.com/add/yourusername';
+  if (/\bthreads\b/.test(combined)) return 'https://threads.net/@yourusername';
+  if (/\bpinterest\b/.test(combined)) return 'https://pinterest.com/yourusername';
+  if (/\bkick\b/.test(combined)) return 'https://kick.com/yourchannel';
+  if (/\breddit\b/.test(combined)) return 'https://reddit.com/r/yourcommunity';
+
+  const platform = detectPlatformGroup(service);
   switch (platform) {
     case 'facebook':
       return 'https://facebook.com/yourpage';
@@ -664,6 +691,14 @@ export function NewOrderPage() {
               required
               className="w-full px-3 py-2.5 text-sm rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
             />
+            {isManualFulfillmentService(selectedService) && (
+              <p
+                data-testid="manual-whatsapp-note"
+                className="mt-1.5 text-xs text-[var(--text-muted)]"
+              >
+                Your order is delivered through WhatsApp.
+              </p>
+            )}
           </div>
 
           {/* 5b. Average Time */}
@@ -673,7 +708,9 @@ export function NewOrderPage() {
             </label>
             <div className="w-full px-3 py-2.5 text-sm rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] flex items-center gap-2">
               <Clock className="w-4 h-4 text-[var(--primary)] shrink-0" />
-              <span className="font-medium">{selectedService?.avgTime || 'Not specified'}</span>
+              <span className="font-medium">
+                {formatAvgTimeWithUnit(selectedService?.avgTime) || 'Not specified'}
+              </span>
             </div>
           </div>
 
@@ -856,7 +893,7 @@ export function NewOrderPage() {
                 </div>
               </div>
 
-              <p className="text-xs sm:text-sm text-[var(--text-muted)] leading-relaxed break-words">
+              <p className="text-xs sm:text-sm text-[var(--text-muted)] leading-relaxed break-words whitespace-pre-line">
                 {selectedService.description || 'Standard fulfillment service.'}
               </p>
 
@@ -873,7 +910,9 @@ export function NewOrderPage() {
                   <span className="text-xs text-[var(--text-muted)] block">Average Time</span>
                   <span className="text-sm font-semibold text-[var(--text)] inline-flex items-center gap-1.5 mt-1">
                     <Clock className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
-                    <span className="truncate">{selectedService.avgTime}</span>
+                    <span className="truncate">
+                      {formatAvgTimeWithUnit(selectedService.avgTime) || 'Not specified'}
+                    </span>
                   </span>
                 </div>
                 <div className="p-3 rounded-[calc(var(--radius)-2px)] border border-[var(--border)] bg-[var(--surface)] min-w-0">
@@ -895,7 +934,7 @@ export function NewOrderPage() {
                   <RefreshCw className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
                   <span>
                     {selectedService.refill
-                      ? '30–60 day automatic refill button enabled'
+                      ? 'Refill supported (see service details above)'
                       : 'No refill coverage on this package'}
                   </span>
                 </div>

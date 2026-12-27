@@ -46,6 +46,7 @@ import {
 } from '../utils/currency';
 import { computeResellerPrice, detectPriceChange, roundCurrency } from '../utils/smm';
 import { isServiceLossRisk, mapUpstreamOrderStatus } from '../utils/autoPurchase';
+import { formatAvgTimeWithUnit } from '../utils/providerParser';
 import type {
   AdminInviteRecord,
   AdminMemberRecord,
@@ -137,7 +138,8 @@ function mapServiceDoc(id: string, d: Record<string, unknown>): SmmService {
     marginPercent: Number(d.marginPercent || 0),
     min: Number(d.min || 1),
     max: Number(d.max || 10000),
-    avgTime: String(d.avgTime || 'Not specified'),
+    avgTime: formatAvgTimeWithUnit(d.avgTime) || 'Not specified',
+    rawAvgTime: String(d.avgTime ?? '').trim(),
     refill: Boolean(d.refill),
     dripFeed: Boolean(d.dripFeed),
     cancel: Boolean(d.cancel),
@@ -385,7 +387,7 @@ interface AppStateContextValue {
       enabled: boolean;
     }>
   ) => Promise<boolean>;
-  syncAllServicePrices: () => Promise<void>;
+  syncAllServicePrices: (options?: { silent?: boolean }) => Promise<void>;
   seedInitialCatalog: () => Promise<void>;
   createManualService: (payload: {
     name: string;
@@ -687,10 +689,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           autoDisableLossRisk: Boolean(d.autoDisableLossRisk),
           autoAdjustPriceOnRateIncrease: Boolean(d.autoAdjustPriceOnRateIncrease),
           providerBalanceCacheSeconds: Number(d.providerBalanceCacheSeconds ?? 45),
-          autoApproveDeposits:
-            d.autoApproveDeposits !== undefined
-              ? Boolean(d.autoApproveDeposits)
-              : DEFAULT_SITE_SETTINGS.autoApproveDeposits,
+          autoApproveDeposits: false,
           autoApproveMaxAmount:
             d.autoApproveMaxAmount !== undefined
               ? Number(d.autoApproveMaxAmount)
@@ -2276,7 +2275,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
                 ratePer1000: sellRate,
                 min: safeMin,
                 max: safeMax,
-                avgTime: (item.avgTime || '').trim().slice(0, 64) || String(existing?.avgTime || '').trim() || 'Not specified',
+                avgTime:
+                  formatAvgTimeWithUnit(item.avgTime) ||
+                  formatAvgTimeWithUnit(existing?.avgTime) ||
+                  'Not specified',
                 refill: item.refill !== undefined ? Boolean(item.refill) : Boolean(existing?.refill),
                 dripFeed: item.dripFeed !== undefined ? Boolean(item.dripFeed) : Boolean(existing?.dripFeed),
                 cancel: item.cancel !== undefined ? Boolean(item.cancel) : Boolean(existing?.cancel),
@@ -2314,16 +2316,24 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     [providers, services, showToast]
   );
 
-  const syncAllServicePrices = useCallback(async () => {
+  const autoCatalogSyncInFlightRef = useRef(false);
+
+  const syncAllServicePrices = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    if (autoCatalogSyncInFlightRef.current) return;
+    autoCatalogSyncInFlightRef.current = true;
     try {
       const enabledProviders = providers.filter((p) => p.enabled);
       if (enabledProviders.length === 0) {
-        showToast('warning', 'No connected providers', 'Add and connect an active provider first.');
+        if (!silent) {
+          showToast('warning', 'No connected providers', 'Add and connect an active provider first.');
+        }
         return;
       }
 
       let checkedProviders = 0;
       let changedCount = 0;
+      let detailsUpdatedCount = 0;
       const updates: Array<{ docId: string; patch: Record<string, unknown> }> = [];
 
       for (const prov of enabledProviders) {
@@ -2345,12 +2355,15 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
           const upstreamMap = new Map<string, ProviderRawService>();
           for (const raw of res.services || []) {
-            upstreamMap.set(raw.providerServiceId, raw);
+            const rid = String(raw.providerServiceId ?? '').trim();
+            if (rid) upstreamMap.set(rid, raw);
           }
+          if (upstreamMap.size === 0) continue;
 
           const linkedServices = services.filter((s) => s.providerId === prov.id && !s.isManual && s.docId);
           for (const svc of linkedServices) {
-            const upstream = svc.providerServiceId ? upstreamMap.get(svc.providerServiceId) : undefined;
+            const key = String(svc.providerServiceId || '').trim();
+            const upstream = key ? upstreamMap.get(key) : undefined;
             if (!upstream) {
               if (!svc.providerUnavailable) {
                 updates.push({
@@ -2371,19 +2384,56 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             const nextSell = autoAdjust ? computeResellerPrice(nextRate, svc.marginPercent) : svc.ratePer1000;
             const nextLossRisk = isServiceLossRisk(nextSell, nextRate);
 
-            if (rateChanged || svc.providerUnavailable || nextLossRisk !== Boolean(svc.lossRisk)) {
+            const nextAvgTime = formatAvgTimeWithUnit(upstream.avgTime) || 'Not specified';
+            const prevStoredAvgTime = String(svc.rawAvgTime ?? svc.avgTime ?? '').trim();
+            const avgTimeChanged = nextAvgTime !== prevStoredAvgTime;
+
+            const nextDesc = String(upstream.description || '').trim().slice(0, 1000);
+            const descChanged = Boolean(nextDesc && nextDesc !== String(svc.description || '').trim());
+
+            const refillChanged = Boolean(upstream.refill) !== Boolean(svc.refill);
+            const dripChanged = Boolean(upstream.dripFeed) !== Boolean(svc.dripFeed);
+            const cancelChanged = Boolean(upstream.cancel) !== Boolean(svc.cancel);
+            const minChanged = Number.isFinite(upstream.min) && upstream.min >= 1 && Number(svc.min) !== upstream.min;
+            const maxChanged =
+              Number.isFinite(upstream.max) && upstream.max >= upstream.min && Number(svc.max) !== upstream.max;
+
+            if (
+              rateChanged ||
+              svc.providerUnavailable ||
+              nextLossRisk !== Boolean(svc.lossRisk) ||
+              avgTimeChanged ||
+              descChanged ||
+              refillChanged ||
+              dripChanged ||
+              cancelChanged ||
+              minChanged ||
+              maxChanged
+            ) {
               if (rateChanged) changedCount += 1;
+              if (avgTimeChanged || descChanged || refillChanged || dripChanged || cancelChanged) {
+                detailsUpdatedCount += 1;
+              }
+              const patch: Record<string, unknown> = {
+                previousProviderRate: prevRate,
+                providerRatePer1000: nextRate,
+                ratePer1000: nextSell,
+                priceChanged: rateChanged && !autoAdjust,
+                lossRisk: nextLossRisk,
+                providerUnavailable: false,
+                updatedAt: serverTimestamp(),
+              };
+              if (avgTimeChanged) patch.avgTime = nextAvgTime;
+              if (descChanged) patch.description = nextDesc;
+              if (refillChanged) patch.refill = Boolean(upstream.refill);
+              if (dripChanged) patch.dripFeed = Boolean(upstream.dripFeed);
+              if (cancelChanged) patch.cancel = Boolean(upstream.cancel);
+              if (minChanged) patch.min = upstream.min;
+              if (maxChanged) patch.max = upstream.max;
+
               updates.push({
                 docId: svc.docId!,
-                patch: {
-                  previousProviderRate: prevRate,
-                  providerRatePer1000: nextRate,
-                  ratePer1000: nextSell,
-                  priceChanged: rateChanged && !autoAdjust,
-                  lossRisk: nextLossRisk,
-                  providerUnavailable: false,
-                  updatedAt: serverTimestamp(),
-                },
+                patch,
               });
             }
           }
@@ -2394,8 +2444,14 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             lastSyncedAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           }).catch(() => {});
-        } catch {
-          // Continue syncing remaining providers
+        } catch (provErr) {
+          if (!silent) {
+            showToast(
+              'warning',
+              `Sync warning (${prov.name})`,
+              provErr instanceof Error ? provErr.message : 'Provider request failed.'
+            );
+          }
         }
       }
 
@@ -2407,15 +2463,60 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         await batch.commit();
       }
 
-      showToast(
-        changedCount > 0 ? 'warning' : 'success',
-        'Price sync complete',
-        `Checked ${checkedProviders} providers · ${changedCount} price changes flagged.`
-      );
+      try {
+        localStorage.setItem('ghourismm_last_catalog_sync_v3', String(Date.now()));
+      } catch {
+        // Ignore storage errors
+      }
+
+      if (!silent) {
+        showToast(
+          changedCount > 0 ? 'warning' : 'success',
+          'Catalog sync complete',
+          `Checked ${checkedProviders} providers · ${detailsUpdatedCount} times/details updated · ${changedCount} price changes.`
+        );
+      }
     } catch (err) {
-      showToast('error', 'Sync failed', err instanceof Error ? err.message : 'Error');
+      if (!silent) {
+        showToast('error', 'Sync failed', err instanceof Error ? err.message : 'Error');
+      }
+    } finally {
+      autoCatalogSyncInFlightRef.current = false;
     }
   }, [apiFetch, providers, services, showToast, siteSettings.autoAdjustPriceOnRateIncrease]);
+
+  const syncAllServicePricesRef = useRef(syncAllServicePrices);
+  useEffect(() => {
+    syncAllServicePricesRef.current = syncAllServicePrices;
+  }, [syncAllServicePrices]);
+
+  // Automatically keep existing API services' avgTime and details synced with providers
+  const hasEnabledProvider = providers.some((p) => p.enabled);
+  const hasLinkedService = services.some((s) => !s.isManual && Boolean(s.providerId) && s.providerId !== 'seed_local');
+
+  useEffect(() => {
+    if (!isAdmin || !hasEnabledProvider || !hasLinkedService) return;
+
+    const COOLDOWN_MS = 30 * 60 * 1000;
+    const maybeAutoSync = (checkCooldown: boolean) => {
+      try {
+        if (checkCooldown) {
+          const last = Number(localStorage.getItem('ghourismm_last_catalog_sync_v3') || 0);
+          if (Date.now() - last < COOLDOWN_MS) return;
+        }
+      } catch {
+        // Proceed if localStorage unavailable
+      }
+      void syncAllServicePricesRef.current({ silent: true });
+    };
+
+    const t = window.setTimeout(() => maybeAutoSync(true), 1500);
+    const interval = window.setInterval(() => maybeAutoSync(false), COOLDOWN_MS);
+    return () => {
+      window.clearTimeout(t);
+      window.clearInterval(interval);
+    };
+  }, [isAdmin, hasEnabledProvider, hasLinkedService]);
 
   const seedInitialCatalog = useCallback(async () => {
     try {
@@ -2679,7 +2780,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           ratePer1000: cleanRate,
           min: cleanMin,
           max: cleanMax,
-          avgTime: (payload.avgTime || '15 mins').trim().slice(0, 64),
+          avgTime: formatAvgTimeWithUnit(payload.avgTime) || 'Not specified',
           refill: Boolean(payload.refill),
           dripFeed: Boolean(payload.dripFeed),
           cancel: Boolean(payload.cancel),

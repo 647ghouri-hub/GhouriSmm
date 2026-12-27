@@ -44,8 +44,7 @@ export function AdminSettingsPage() {
   const [providerBalanceCacheSeconds, setProviderBalanceCacheSeconds] = useState(
     String(siteSettings.providerBalanceCacheSeconds ?? 45)
   );
-  const [autoApproveDeposits, setAutoApproveDeposits] = useState(siteSettings.autoApproveDeposits ?? true);
-  const [autoApproveMaxAmount, setAutoApproveMaxAmount] = useState(String(siteSettings.autoApproveMaxAmount ?? 500));
+  const [autoApproveMaxAmount, setAutoApproveMaxAmount] = useState(String(siteSettings.autoApproveMaxAmount ?? 0));
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethodsConfig>(siteSettings.paymentMethods);
   const [manualInstructions, setManualInstructions] = useState<ManualPaymentInstructions>(
     siteSettings.manualPaymentInstructions
@@ -76,8 +75,7 @@ export function AdminSettingsPage() {
     setAutoDisableLossRisk(siteSettings.autoDisableLossRisk);
     setAutoAdjustPriceOnRateIncrease(siteSettings.autoAdjustPriceOnRateIncrease);
     setProviderBalanceCacheSeconds(String(siteSettings.providerBalanceCacheSeconds ?? 45));
-    setAutoApproveDeposits(siteSettings.autoApproveDeposits ?? true);
-    setAutoApproveMaxAmount(String(siteSettings.autoApproveMaxAmount ?? 500));
+    setAutoApproveMaxAmount(String(siteSettings.autoApproveMaxAmount ?? 0));
     setPaymentMethods(siteSettings.paymentMethods);
     setManualInstructions(siteSettings.manualPaymentInstructions);
   }, [siteSettings]);
@@ -125,7 +123,7 @@ export function AdminSettingsPage() {
       autoDisableLossRisk,
       autoAdjustPriceOnRateIncrease,
       providerBalanceCacheSeconds: Math.min(60, Math.max(30, Number(providerBalanceCacheSeconds) || 45)),
-      autoApproveDeposits,
+      autoApproveDeposits: false,
       autoApproveMaxAmount: Math.max(0, Number(autoApproveMaxAmount) || 0),
       paymentMethods,
       manualPaymentInstructions: manualInstructions,
@@ -594,38 +592,12 @@ export function AdminSettingsPage() {
             ))}
           </div>
 
-          <div className="p-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] space-y-2.5">
-            <label className="flex items-center justify-between gap-3 text-xs cursor-pointer">
-              <div>
-                <div className="font-semibold text-[var(--text)]">Instant Automatic Deposit Crediting</div>
-                <div className="text-[var(--text-muted)]">
-                  Atomically verify non-duplicate reference IDs and credit user wallets immediately up to the USD threshold below.
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={autoApproveDeposits}
-                onChange={(e) => setAutoApproveDeposits(e.target.checked)}
-                className="w-4 h-4 accent-[var(--primary)] shrink-0"
-              />
-            </label>
-            {autoApproveDeposits && (
-              <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--border)] text-xs">
-                <label htmlFor="adm-auto-max" className="font-medium text-[var(--text)]">
-                  Instant Credit Max Amount (USD)
-                </label>
-                <input
-                  id="adm-auto-max"
-                  type="number"
-                  min="1"
-                  max="100000"
-                  step="1"
-                  value={autoApproveMaxAmount}
-                  onChange={(e) => setAutoApproveMaxAmount(e.target.value)}
-                  className="w-28 px-2.5 py-1.5 text-right font-mono tabular-nums rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] text-[var(--text)]"
-                />
-              </div>
-            )}
+          <div className="p-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] space-y-1 text-xs">
+            <div className="font-semibold text-[var(--text)]">Manual Deposit Approval Required</div>
+            <div className="text-[var(--text-muted)]">
+              All JazzCash, EasyPaisa, SadaPay, and Binance Pay screenshot proofs are queued as{' '}
+              <span className="font-medium text-[var(--text)]">Pending</span> and never auto-credited. Review each receipt in Admin Payments before approving funds.
+            </div>
           </div>
 
           <div className="space-y-3 pt-2">

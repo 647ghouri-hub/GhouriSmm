@@ -271,13 +271,18 @@ async function startServer() {
     });
   }, SYNC_INTERVAL_MS);
 
-  // Daily service availability & price safety sync every 24 hours
-  const DAILY_CATALOG_SYNC_MS = 24 * 60 * 60 * 1000;
+  // Automatic catalog sync (prices, average times, and service details/refill policies)
+  const CATALOG_SYNC_INTERVAL_MS = 30 * 60 * 1000;
+  setTimeout(() => {
+    syncAllProviderCatalogsAndPrices().catch((err) => {
+      handleSchedulerError('Initial catalog sync', err);
+    });
+  }, 15_000).unref();
   setInterval(() => {
     syncAllProviderCatalogsAndPrices().catch((err) => {
-      handleSchedulerError('Daily catalog safety sync', err);
+      handleSchedulerError('Periodic catalog sync', err);
     });
-  }, DAILY_CATALOG_SYNC_MS);
+  }, CATALOG_SYNC_INTERVAL_MS);
 }
 
 startServer().catch((err) => {

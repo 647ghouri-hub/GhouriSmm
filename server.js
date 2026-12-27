@@ -1262,6 +1262,171 @@ function extractServicesRows(obj) {
   }
   return null;
 }
+function pluralizeUnit(count, unit) {
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+function formatAvgTimeWithUnit(raw) {
+  if (raw === void 0 || raw === null) return "";
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    const obj = raw;
+    const days = Number(obj.days ?? obj.day ?? obj.d ?? 0);
+    const hours = Number(obj.hours ?? obj.hour ?? obj.h ?? 0);
+    const minutes = Number(obj.minutes ?? obj.minute ?? obj.mins ?? obj.min ?? obj.m ?? 0);
+    const parts = [];
+    if (Number.isFinite(days) && days > 0) parts.push(pluralizeUnit(Math.floor(days), "day"));
+    if (Number.isFinite(hours) && hours > 0) parts.push(pluralizeUnit(Math.floor(hours), "hour"));
+    if (Number.isFinite(minutes) && minutes > 0) parts.push(pluralizeUnit(Math.floor(minutes), "minute"));
+    return parts.join(" ").slice(0, 64);
+  }
+  let cleaned = String(raw).replace(/\s+/g, " ").trim();
+  if (!cleaned || /^(null|undefined|n\/a|na|none|-+|not\s*specified|unknown|tbd|\?)$/i.test(cleaned)) {
+    return "";
+  }
+  const clockMatch = /^(\d{1,3}):(\d{1,2})(?::(\d{1,2}))?$/.exec(cleaned);
+  if (clockMatch) {
+    const hours = Number(clockMatch[1]);
+    const mins = Number(clockMatch[2]);
+    const secs = clockMatch[3] ? Number(clockMatch[3]) : 0;
+    const parts = [];
+    if (hours > 0) parts.push(pluralizeUnit(hours, "hour"));
+    if (mins > 0) parts.push(pluralizeUnit(mins, "minute"));
+    if (parts.length === 0) {
+      if (secs > 0) return "Less than 1 minute";
+      return "";
+    }
+    return parts.join(" ").slice(0, 64);
+  }
+  const bareNumMatch = /^(\d+(?:\.\d+)?)$/.exec(cleaned);
+  if (bareNumMatch) {
+    const totalMins = Math.round(Number(bareNumMatch[1]));
+    if (!Number.isFinite(totalMins) || totalMins <= 0) return "";
+    if (totalMins >= 60) {
+      const h = Math.floor(totalMins / 60);
+      const m = totalMins % 60;
+      const parts = [pluralizeUnit(h, "hour")];
+      if (m > 0) parts.push(pluralizeUnit(m, "minute"));
+      return parts.join(" ").slice(0, 64);
+    }
+    return pluralizeUnit(totalMins, "minute").slice(0, 64);
+  }
+  const bareRangeMatch = /^(\d+)\s*[-–—to]+\s*(\d+)$/i.exec(cleaned);
+  if (bareRangeMatch) {
+    const a = Number(bareRangeMatch[1]);
+    const b = Number(bareRangeMatch[2]);
+    if (Number.isFinite(a) && Number.isFinite(b) && b > 0) {
+      if (a >= 60 && b >= 60 && a % 60 === 0 && b % 60 === 0) {
+        return `${a / 60}\u2013${b / 60} hours`.slice(0, 64);
+      }
+      return `${a}\u2013${b} minutes`.slice(0, 64);
+    }
+  }
+  cleaned = cleaned.replace(/\b(\d+)\s*h(?:rs?|ours?)?\s*(\d+)\s*m(?:ins?|inutes?)?\b/gi, (_, h, m) => {
+    const hn = Number(h);
+    const mn = Number(m);
+    const parts = [];
+    if (hn > 0) parts.push(pluralizeUnit(hn, "hour"));
+    if (mn > 0) parts.push(pluralizeUnit(mn, "minute"));
+    return parts.join(" ");
+  }).replace(/(\d+)\s*[-–—]\s*(\d+)\s*(?:hrs?|hr|hours?|h)\b/gi, "$1\u2013$2 hours").replace(/(\d+)\s*[-–—]\s*(\d+)\s*(?:mins?|min|minutes?|m)\b/gi, "$1\u2013$2 minutes").replace(/(\d+)\s*[-–—]\s*(\d+)\s*(?:days?|d)\b/gi, "$1\u2013$2 days").replace(/\b(\d+)\s*(?:hours?|hrs?|hr|h)\b/gi, (_, n) => pluralizeUnit(Number(n), "hour")).replace(/\b(\d+)\s*(?:minutes?|mins?|min|m)\b/gi, (_, n) => pluralizeUnit(Number(n), "minute")).replace(/\b(\d+)\s*(?:seconds?|secs?|sec|s)\b/gi, (_, n) => pluralizeUnit(Number(n), "second")).replace(/\b(\d+)\s*(?:days?|d)\b/gi, (_, n) => pluralizeUnit(Number(n), "day")).replace(/\s+/g, " ").trim();
+  return cleaned.slice(0, 64);
+}
+function normalizeTextValue(raw) {
+  if (raw === void 0 || raw === null) return "";
+  if (typeof raw === "boolean" || typeof raw === "number") return String(raw).trim();
+  const s = String(raw).trim();
+  if (!s || /^(null|undefined|n\/a|na|-+)$/i.test(s)) return "";
+  return s;
+}
+function stripHtmlToText(raw) {
+  return raw.replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|li|tr|h[1-6])>/gi, "\n").replace(/<[^>]+>/g, " ").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#39;/gi, "'").replace(/[ \t]+\n/g, "\n").replace(/\n[ \t]+/g, "\n").replace(/[ \t]{2,}/g, " ").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function buildServiceDetailsDescription(row) {
+  const rawDescSource = String(
+    row.desc ?? row.description ?? row.details ?? row.service_description ?? row.service_desc ?? row.note ?? row.notes ?? row.info ?? ""
+  );
+  const rawDesc = stripHtmlToText(rawDescSource);
+  const lower = rawDesc.toLowerCase();
+  const extraLines = [];
+  const maybeAppend = (label, valueRaw, dedupeKeyword) => {
+    const val = normalizeTextValue(valueRaw);
+    if (!val) return;
+    if (lower.includes(dedupeKeyword)) return;
+    extraLines.push(`${label}: ${stripHtmlToText(val)}`);
+  };
+  maybeAppend(
+    "Refill Policy",
+    row.refill_policy ?? row.refillPolicy ?? row.refill_period ?? row.refillPeriod ?? row.refill_time ?? row.refillTime,
+    "refill"
+  );
+  const refillDaysVal = normalizeTextValue(row.refill_days ?? row.refillDays);
+  if (refillDaysVal && !lower.includes("refill") && !extraLines.some((l) => l.startsWith("Refill"))) {
+    extraLines.push(`Refill Policy: ${/^\d+$/.test(refillDaysVal) ? `${refillDaysVal} days` : refillDaysVal}`);
+  }
+  maybeAppend("Guarantee", row.guarantee ?? row.warranty, "guarantee");
+  maybeAppend("Start Time", row.start_time ?? row.startTime, "start time");
+  maybeAppend("Speed", row.speed ?? row.delivery_speed, "speed");
+  maybeAppend("Drop Rate", row.drop_rate ?? row.dropRate ?? row.drop, "drop");
+  maybeAppend("Quality", row.quality, "quality");
+  maybeAppend("Link Example", row.link_example ?? row.example_link ?? row.sample_link, "example");
+  const combined = [rawDesc, ...extraLines].filter(Boolean).join("\n").trim();
+  return combined.slice(0, 1e3);
+}
+function extractAvgTimeFromRow(row, description, name) {
+  const candidates = [
+    row.average_time,
+    row.avg_time,
+    row.avgTime,
+    row.averageTime,
+    row.avgtime,
+    row.avg_time_text,
+    row.average_time_text,
+    row.avg_delivery_time,
+    row.average_delivery_time,
+    row.avg_completion_time,
+    row.average_completion_time,
+    row.delivery_time,
+    row.estimated_time,
+    row.completion_time,
+    row.processing_time,
+    row.execution_time,
+    row.duration,
+    row.time,
+    row.eta,
+    row.avg,
+    row.average
+  ];
+  for (const cand of candidates) {
+    const formatted = formatAvgTimeWithUnit(cand);
+    if (formatted) return formatted;
+  }
+  const rawSeconds = parseNumericField(row.average_time_seconds ?? row.avg_time_seconds);
+  if (Number.isFinite(rawSeconds) && rawSeconds > 0) {
+    const totalMinutes = Math.max(1, Math.round(rawSeconds / 60));
+    const formatted = formatAvgTimeWithUnit(totalMinutes);
+    if (formatted) return formatted;
+  }
+  const rawMinutes = parseNumericField(row.average_time_minutes ?? row.avg_time_minutes ?? row.avg_mins);
+  if (Number.isFinite(rawMinutes) && rawMinutes > 0) {
+    const formatted = formatAvgTimeWithUnit(Math.round(rawMinutes));
+    if (formatted) return formatted;
+  }
+  const timeInTextRegex = /(?:average|avg\.?)\s*(?:delivery\s*|completion\s*)?time\s*[:\-–—]\s*([^\n\r|•\]]{1,48})/i;
+  if (description) {
+    const descMatch = timeInTextRegex.exec(description);
+    if (descMatch && descMatch[1]) {
+      const formatted = formatAvgTimeWithUnit(descMatch[1]);
+      if (formatted) return formatted;
+    }
+  }
+  if (name) {
+    const nameMatch = timeInTextRegex.exec(name);
+    if (nameMatch && nameMatch[1]) {
+      const formatted = formatAvgTimeWithUnit(nameMatch[1]);
+      if (formatted) return formatted;
+    }
+  }
+  return "";
+}
 function parseProviderServicesResponse(data) {
   let rows = null;
   if (Array.isArray(data)) {
@@ -1298,21 +1463,8 @@ function parseProviderServicesResponse(data) {
     const name = String(rawName).trim().slice(0, 240);
     if (!name) continue;
     const dripFeed = parseBooleanFlag(row.dripfeed ?? row.drip_feed ?? row.dripFeed ?? row.drip_feed_active);
-    const description = String(row.desc ?? row.description ?? row.details ?? "").trim().slice(0, 1e3);
-    const rawAvgCandidate = row.average_time ?? row.avg_time ?? row.avgTime ?? row.delivery_time ?? row.estimated_time ?? row.completion_time ?? row.time ?? row.eta;
-    let avgTime = "";
-    if (rawAvgCandidate !== void 0 && rawAvgCandidate !== null) {
-      const cleaned = String(rawAvgCandidate).trim();
-      if (cleaned && !/^(null|undefined|n\/a|-)$/i.test(cleaned)) {
-        avgTime = cleaned.slice(0, 64);
-      }
-    }
-    if (!avgTime && description) {
-      const descMatch = /(?:average|avg)\s*time\s*[:\-]\s*([^\n\r|•]{2,48})/i.exec(description);
-      if (descMatch && descMatch[1]) {
-        avgTime = descMatch[1].trim().slice(0, 64);
-      }
-    }
+    const description = buildServiceDetailsDescription(row);
+    const avgTime = extractAvgTimeFromRow(row, description, name);
     out.push({
       providerServiceId: String(rawSvcId).trim().slice(0, 64),
       name,
@@ -2389,7 +2541,7 @@ var DEFAULT_SITE_SETTINGS = {
   autoDisableLossRisk: false,
   autoAdjustPriceOnRateIncrease: false,
   providerBalanceCacheSeconds: 45,
-  autoApproveDeposits: true,
+  autoApproveDeposits: false,
   autoApproveMaxAmount: 500,
   paymentMethods: {
     manualJazzCash: true,
@@ -3452,12 +3604,20 @@ async function syncAllProviderCatalogsAndPrices(params) {
       });
       checkedProviders += 1;
       if (upstream.length === 0) continue;
-      const upstreamMap = new Map(upstream.map((u) => [u.providerServiceId, u]));
+      const upstreamMap = new Map(upstream.map((u) => [String(u.providerServiceId).trim(), u]));
       const svcSnap = await adminDb.collection("services").where("providerId", "==", pDoc.id).get();
-      const batch = adminDb.batch();
+      let batch = adminDb.batch();
+      let batchOps = 0;
+      const commitIfNeeded = async (force = false) => {
+        if (batchOps >= 400 || force && batchOps > 0) {
+          await batch.commit();
+          batch = adminDb.batch();
+          batchOps = 0;
+        }
+      };
       for (const sDoc of svcSnap.docs) {
         const s = sDoc.data();
-        const up = upstreamMap.get(String(s.providerServiceId));
+        const up = upstreamMap.get(String(s.providerServiceId || "").trim());
         if (!up) {
           unavailableCount += 1;
           batch.update(sDoc.ref, {
@@ -3466,6 +3626,8 @@ async function syncAllProviderCatalogsAndPrices(params) {
             autoDisabledReason: "provider_removed",
             updatedAt: FieldValue.serverTimestamp()
           });
+          batchOps += 1;
+          await commitIfNeeded();
           continue;
         }
         const oldRate = Number(s.providerRatePer1000);
@@ -3497,24 +3659,37 @@ async function syncAllProviderCatalogsAndPrices(params) {
             updates.autoDisabledReason = "loss_risk";
           }
         }
-        const upAvgTime = up.avgTime ? String(up.avgTime).trim().slice(0, 64) : "";
-        const avgTimeChanged = Boolean(upAvgTime && upAvgTime !== String(s.avgTime || "").trim());
+        const upAvgTime = formatAvgTimeWithUnit(up.avgTime) || "Not specified";
+        const avgTimeChanged = upAvgTime !== String(s.avgTime || "").trim();
         if (avgTimeChanged) {
           updates.avgTime = upAvgTime;
         }
-        if (Object.keys(updates).length > 1 || rateChanged || avgTimeChanged || lossRisk !== Boolean(s.lossRisk)) {
+        const upDesc = String(up.description || "").trim().slice(0, 1e3);
+        const descChanged = Boolean(upDesc && upDesc !== String(s.description || "").trim());
+        if (descChanged) {
+          updates.description = upDesc;
+        }
+        if (Boolean(up.refill) !== Boolean(s.refill)) updates.refill = Boolean(up.refill);
+        if (Boolean(up.dripFeed) !== Boolean(s.dripFeed)) updates.dripFeed = Boolean(up.dripFeed);
+        if (Boolean(up.cancel) !== Boolean(s.cancel)) updates.cancel = Boolean(up.cancel);
+        if (Number.isFinite(up.min) && up.min >= 1 && Number(s.min) !== up.min) updates.min = up.min;
+        if (Number.isFinite(up.max) && up.max >= up.min && Number(s.max) !== up.max) updates.max = up.max;
+        const hasChanges = Object.keys(updates).length > 2 || Boolean(s.providerUnavailable) || rateChanged || avgTimeChanged || descChanged || lossRisk !== Boolean(s.lossRisk);
+        if (hasChanges) {
           updates.updatedAt = FieldValue.serverTimestamp();
           batch.update(sDoc.ref, updates);
+          batchOps += 1;
+          await commitIfNeeded();
         }
       }
-      await batch.commit();
+      await commitIfNeeded(true);
     } catch {
     }
   }
   await appendAuditLog({
     actorUid: params?.actorUid || "system",
     actorEmail: params?.actorEmail || "system@ghourismm.com",
-    action: "Synced Catalog Prices & Safety",
+    action: "Synced Catalog Prices, Times & Details",
     target: `${checkedProviders} providers`,
     detail: `Price changes: ${changedCount}, Loss risk: ${lossRiskCount}, Auto-adjusted: ${autoAdjustedCount}, Unavailable hidden: ${unavailableCount}.`,
     severity: lossRiskCount > 0 || unavailableCount > 0 ? "warning" : "info"
@@ -3536,89 +3711,6 @@ async function hasDuplicateDepositReference(referenceId) {
   ]);
   if (!txnSnap.empty) return true;
   return proofSnap.docs.some((d) => String(d.data()?.status || "") !== "Rejected");
-}
-async function submitAndAutoCreditPaymentProof(params) {
-  const cleanRef = params.referenceId.trim();
-  if (await hasDuplicateDepositReference(cleanRef)) {
-    const err = new Error(
-      `Reference "${cleanRef}" has already been used for a deposit. Each payment reference ID can only be submitted once.`
-    );
-    err.statusCode = 409;
-    throw err;
-  }
-  const proofRef = adminDb.collection("paymentProofs").doc();
-  const userRef = adminDb.collection("users").doc(params.userId);
-  const txnRef = adminDb.collection("transactions").doc();
-  const reviewer = params.reviewedBy || "Auto-Verified Deposit";
-  const result = await adminDb.runTransaction(async (tx) => {
-    const userSnap = await tx.get(userRef);
-    if (!userSnap.exists) {
-      throw new Error("User account does not exist.");
-    }
-    const userData = userSnap.data();
-    if (userData.status === "Suspended") {
-      throw new Error("Your account is suspended and cannot receive automated wallet credits.");
-    }
-    const amount = roundCurrency(Number(params.amount) || 0, 2);
-    if (amount <= 0) {
-      throw new Error("Deposit amount must be greater than zero.");
-    }
-    const balanceBefore = roundCurrency(Number(userData.balance) || 0, 4);
-    const balanceAfter = roundCurrency(balanceBefore + amount, 4);
-    tx.update(userRef, {
-      balance: balanceAfter,
-      updatedAt: FieldValue.serverTimestamp()
-    });
-    tx.set(proofRef, {
-      id: proofRef.id,
-      userId: params.userId,
-      userEmail: String(params.userEmail || userData.email || ""),
-      method: params.method.trim(),
-      amount,
-      referenceId: cleanRef,
-      note: (params.note || "Automated deposit verification.").trim(),
-      screenshotLabel: params.screenshotLabel.trim(),
-      screenshotPreviewUrl: params.screenshotPreviewUrl || "",
-      status: "Approved",
-      reviewedBy: reviewer,
-      createdAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp()
-    });
-    tx.set(txnRef, {
-      id: txnRef.id,
-      userId: params.userId,
-      userEmail: String(params.userEmail || userData.email || ""),
-      type: "Deposit",
-      description: `${params.method.trim()} Instant Credit (${cleanRef})`,
-      reason: (params.reason || `Automated deposit verified (${proofRef.id})`).slice(0, 300),
-      actorEmail: "system@ghourismm.com",
-      amount,
-      balanceBefore,
-      balanceAfter,
-      method: params.method.trim().slice(0, 80),
-      referenceId: cleanRef.slice(0, 128),
-      createdAt: FieldValue.serverTimestamp()
-    });
-    return {
-      proofId: proofRef.id,
-      transactionId: txnRef.id,
-      amountCredited: amount,
-      balanceBefore,
-      balanceAfter
-    };
-  });
-  await appendAuditLog({
-    actorUid: params.userId,
-    actorRole: "system",
-    actorEmail: "system@ghourismm.com",
-    action: "Auto-Credited Deposit",
-    target: `${params.userEmail || params.userId}`,
-    oldValue: `$${result.balanceBefore.toFixed(2)}`,
-    newValue: `$${result.balanceAfter.toFixed(2)}`,
-    detail: `Automatically verified & credited $${result.amountCredited.toFixed(2)} via ${params.method} (Ref: ${cleanRef}).`,
-    severity: "info"
-  });
-  return result;
 }
 async function approveOrRejectPaymentProof(params) {
   const proofRef = adminDb.collection("paymentProofs").doc(params.proofId);
@@ -3721,8 +3813,8 @@ async function ensureDefaultSettingsAndCatalog() {
     if (!existing?.currencyRates) patch.currencyRates = DEFAULT_SITE_SETTINGS.currencyRates;
     if (!existing?.whatsappNumber) patch.whatsappNumber = DEFAULT_SITE_SETTINGS.whatsappNumber;
     if (!existing?.adminSessionDuration) patch.adminSessionDuration = "12h";
-    if (existing?.autoApproveDeposits === void 0) {
-      patch.autoApproveDeposits = DEFAULT_SITE_SETTINGS.autoApproveDeposits;
+    if (existing?.autoApproveDeposits !== false) {
+      patch.autoApproveDeposits = false;
     }
     if (existing?.autoApproveMaxAmount === void 0) {
       patch.autoApproveMaxAmount = DEFAULT_SITE_SETTINGS.autoApproveMaxAmount;
@@ -4447,41 +4539,6 @@ apiRouter.post("/payments/proof", requireActiveUser, async (req, res) => {
         error: `Reference "${cleanRef}" has already been submitted. Each transaction ID can only be credited once.`
       });
       return;
-    }
-    const autoApproveEnabled = sData.autoApproveDeposits !== false;
-    const autoApproveMaxAmount = Number(sData.autoApproveMaxAmount ?? 500);
-    const eligibleForAutoCredit = autoApproveEnabled && d.amount <= autoApproveMaxAmount && cleanRef.length >= 5;
-    if (eligibleForAutoCredit) {
-      try {
-        const creditRes = await submitAndAutoCreditPaymentProof({
-          userId: req.authUser.uid,
-          userEmail: String(req.authUser.email || ""),
-          method: d.method,
-          amount: roundCurrency(d.amount, 2),
-          referenceId: cleanRef,
-          note: d.note || "Instant wallet top-up.",
-          screenshotLabel: d.screenshotLabel,
-          screenshotPreviewUrl: d.screenshotPreviewUrl || "",
-          reviewedBy: "Auto-Verified Deposit",
-          reason: `Instant wallet credit verified (${cleanRef})`
-        });
-        res.status(201).json({
-          ok: true,
-          proofId: creditRes.proofId,
-          transactionId: creditRes.transactionId,
-          status: "Approved",
-          autoApproved: true,
-          amountCredited: creditRes.amountCredited,
-          newBalance: creditRes.balanceAfter
-        });
-        return;
-      } catch (autoErr) {
-        if (autoErr?.statusCode === 409) {
-          res.status(409).json({ error: autoErr.message });
-          return;
-        }
-        throw autoErr;
-      }
     }
     const proofRef = adminDb.collection("paymentProofs").doc();
     await proofRef.set({
@@ -5727,7 +5784,7 @@ apiRouter.post("/admin/services/import", requirePermission("manageServices"), as
           ratePer1000: sellRate,
           min: safeMin,
           max: safeMax,
-          avgTime: item.avgTime || String(rawData?.avgTime || "").trim() || "Not specified",
+          avgTime: formatAvgTimeWithUnit(item.avgTime) || formatAvgTimeWithUnit(rawData?.avgTime) || "Not specified",
           refill: item.refill !== void 0 ? Boolean(item.refill) : Boolean(rawData?.refill),
           dripFeed: item.dripFeed !== void 0 ? Boolean(item.dripFeed) : Boolean(rawData?.dripFeed),
           cancel: item.cancel !== void 0 ? Boolean(item.cancel) : Boolean(rawData?.cancel),
@@ -7034,12 +7091,17 @@ async function startServer() {
       handleSchedulerError("Order sync cycle", err);
     });
   }, SYNC_INTERVAL_MS);
-  const DAILY_CATALOG_SYNC_MS = 24 * 60 * 60 * 1e3;
+  const CATALOG_SYNC_INTERVAL_MS = 30 * 60 * 1e3;
+  setTimeout(() => {
+    syncAllProviderCatalogsAndPrices().catch((err) => {
+      handleSchedulerError("Initial catalog sync", err);
+    });
+  }, 15e3).unref();
   setInterval(() => {
     syncAllProviderCatalogsAndPrices().catch((err) => {
-      handleSchedulerError("Daily catalog safety sync", err);
+      handleSchedulerError("Periodic catalog sync", err);
     });
-  }, DAILY_CATALOG_SYNC_MS);
+  }, CATALOG_SYNC_INTERVAL_MS);
 }
 startServer().catch((err) => {
   console.error("[server] Fatal startup error:", err);

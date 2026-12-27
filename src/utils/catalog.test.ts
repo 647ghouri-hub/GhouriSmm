@@ -109,3 +109,22 @@ test('shortenServiceName trims long names cleanly without overflowing', () => {
   assert.ok(long.endsWith('…'));
 });
 
+test('buildRealCategoryOptions pins Cheapest, Best, Premium VPN, and Premium Services at the very top', () => {
+  const list: SmmService[] = [
+    makeService({ id: 1, category: 'Instagram Followers', name: 'IG Followers', sortOrder: 1 }),
+    makeService({ id: 2, category: 'Premium Services', name: 'VIP Package', sortOrder: 50 }),
+    makeService({ id: 3, category: 'Premium VPN', name: 'Nord VPN 1 Year', sortOrder: 40 }),
+    makeService({ id: 4, category: 'Best Services', name: 'Top TikTok Views', sortOrder: 30 }),
+    makeService({ id: 5, category: 'Cheapest Services', name: 'Economy Likes', sortOrder: 20 }),
+    makeService({ id: 6, category: 'Facebook Likes', name: 'FB Likes', sortOrder: 2 }),
+  ];
+
+  const ordered = buildRealCategoryOptions(list, 'all').map((c) => c.name);
+  assert.deepEqual(ordered.slice(0, 4), [
+    'Cheapest Services',
+    'Best Services',
+    'Premium VPN',
+    'Premium Services',
+  ]);
+  assert.deepEqual(ordered.slice(4), ['Facebook Likes', 'Instagram Followers']);
+});

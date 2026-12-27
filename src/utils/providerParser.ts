@@ -374,6 +374,232 @@ function extractServicesRows(obj: Record<string, unknown>): unknown[] | null {
   return null;
 }
 
+function pluralizeUnit(count: number, unit: 'hour' | 'minute' | 'second' | 'day'): string {
+  return `${count} ${unit}${count === 1 ? '' : 's'}`;
+}
+
+export function formatAvgTimeWithUnit(raw: unknown): string {
+  if (raw === undefined || raw === null) return '';
+
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    const days = Number(obj.days ?? obj.day ?? obj.d ?? 0);
+    const hours = Number(obj.hours ?? obj.hour ?? obj.h ?? 0);
+    const minutes = Number(obj.minutes ?? obj.minute ?? obj.mins ?? obj.min ?? obj.m ?? 0);
+    const parts: string[] = [];
+    if (Number.isFinite(days) && days > 0) parts.push(pluralizeUnit(Math.floor(days), 'day'));
+    if (Number.isFinite(hours) && hours > 0) parts.push(pluralizeUnit(Math.floor(hours), 'hour'));
+    if (Number.isFinite(minutes) && minutes > 0) parts.push(pluralizeUnit(Math.floor(minutes), 'minute'));
+    return parts.join(' ').slice(0, 64);
+  }
+
+  let cleaned = String(raw)
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || /^(null|undefined|n\/a|na|none|-+|not\s*specified|unknown|tbd|\?)$/i.test(cleaned)) {
+    return '';
+  }
+
+  // Handle HH:MM or HH:MM:SS formats (common in SMM panels like "01:25", "00:15", "02:30:00")
+  const clockMatch = /^(\d{1,3}):(\d{1,2})(?::(\d{1,2}))?$/.exec(cleaned);
+  if (clockMatch) {
+    const hours = Number(clockMatch[1]);
+    const mins = Number(clockMatch[2]);
+    const secs = clockMatch[3] ? Number(clockMatch[3]) : 0;
+    const parts: string[] = [];
+    if (hours > 0) parts.push(pluralizeUnit(hours, 'hour'));
+    if (mins > 0) parts.push(pluralizeUnit(mins, 'minute'));
+    if (parts.length === 0) {
+      if (secs > 0) return 'Less than 1 minute';
+      return '';
+    }
+    return parts.join(' ').slice(0, 64);
+  }
+
+  // Handle bare integer like "15", "90", "120" -> always attach hours/minutes
+  const bareNumMatch = /^(\d+(?:\.\d+)?)$/.exec(cleaned);
+  if (bareNumMatch) {
+    const totalMins = Math.round(Number(bareNumMatch[1]));
+    if (!Number.isFinite(totalMins) || totalMins <= 0) return '';
+    if (totalMins >= 60) {
+      const h = Math.floor(totalMins / 60);
+      const m = totalMins % 60;
+      const parts = [pluralizeUnit(h, 'hour')];
+      if (m > 0) parts.push(pluralizeUnit(m, 'minute'));
+      return parts.join(' ').slice(0, 64);
+    }
+    return pluralizeUnit(totalMins, 'minute').slice(0, 64);
+  }
+
+  // Handle bare numeric range like "10-20" or "1 - 3" without unit
+  const bareRangeMatch = /^(\d+)\s*[-–—to]+\s*(\d+)$/i.exec(cleaned);
+  if (bareRangeMatch) {
+    const a = Number(bareRangeMatch[1]);
+    const b = Number(bareRangeMatch[2]);
+    if (Number.isFinite(a) && Number.isFinite(b) && b > 0) {
+      if (a >= 60 && b >= 60 && a % 60 === 0 && b % 60 === 0) {
+        return `${a / 60}–${b / 60} hours`.slice(0, 64);
+      }
+      return `${a}–${b} minutes`.slice(0, 64);
+    }
+  }
+
+  // Normalize abbreviated time units into explicit hour(s) / minute(s)
+  cleaned = cleaned
+    .replace(/\b(\d+)\s*h(?:rs?|ours?)?\s*(\d+)\s*m(?:ins?|inutes?)?\b/gi, (_, h, m) => {
+      const hn = Number(h);
+      const mn = Number(m);
+      const parts: string[] = [];
+      if (hn > 0) parts.push(pluralizeUnit(hn, 'hour'));
+      if (mn > 0) parts.push(pluralizeUnit(mn, 'minute'));
+      return parts.join(' ');
+    })
+    .replace(/(\d+)\s*[-–—]\s*(\d+)\s*(?:hrs?|hr|hours?|h)\b/gi, '$1–$2 hours')
+    .replace(/(\d+)\s*[-–—]\s*(\d+)\s*(?:mins?|min|minutes?|m)\b/gi, '$1–$2 minutes')
+    .replace(/(\d+)\s*[-–—]\s*(\d+)\s*(?:days?|d)\b/gi, '$1–$2 days')
+    .replace(/\b(\d+)\s*(?:hours?|hrs?|hr|h)\b/gi, (_, n) => pluralizeUnit(Number(n), 'hour'))
+    .replace(/\b(\d+)\s*(?:minutes?|mins?|min|m)\b/gi, (_, n) => pluralizeUnit(Number(n), 'minute'))
+    .replace(/\b(\d+)\s*(?:seconds?|secs?|sec|s)\b/gi, (_, n) => pluralizeUnit(Number(n), 'second'))
+    .replace(/\b(\d+)\s*(?:days?|d)\b/gi, (_, n) => pluralizeUnit(Number(n), 'day'))
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return cleaned.slice(0, 64);
+}
+
+function normalizeTextValue(raw: unknown): string {
+  if (raw === undefined || raw === null) return '';
+  if (typeof raw === 'boolean' || typeof raw === 'number') return String(raw).trim();
+  const s = String(raw).trim();
+  if (!s || /^(null|undefined|n\/a|na|-+)$/i.test(s)) return '';
+  return s;
+}
+
+function stripHtmlToText(raw: string): string {
+  return raw
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function buildServiceDetailsDescription(row: Record<string, unknown>): string {
+  const rawDescSource = String(
+    row.desc ??
+      row.description ??
+      row.details ??
+      row.service_description ??
+      row.service_desc ??
+      row.note ??
+      row.notes ??
+      row.info ??
+      ''
+  );
+  const rawDesc = stripHtmlToText(rawDescSource);
+
+  const lower = rawDesc.toLowerCase();
+  const extraLines: string[] = [];
+
+  const maybeAppend = (label: string, valueRaw: unknown, dedupeKeyword: string) => {
+    const val = normalizeTextValue(valueRaw);
+    if (!val) return;
+    if (lower.includes(dedupeKeyword)) return;
+    extraLines.push(`${label}: ${stripHtmlToText(val)}`);
+  };
+
+  maybeAppend(
+    'Refill Policy',
+    row.refill_policy ?? row.refillPolicy ?? row.refill_period ?? row.refillPeriod ?? row.refill_time ?? row.refillTime,
+    'refill'
+  );
+  const refillDaysVal = normalizeTextValue(row.refill_days ?? row.refillDays);
+  if (refillDaysVal && !lower.includes('refill') && !extraLines.some((l) => l.startsWith('Refill'))) {
+    extraLines.push(`Refill Policy: ${/^\d+$/.test(refillDaysVal) ? `${refillDaysVal} days` : refillDaysVal}`);
+  }
+  maybeAppend('Guarantee', row.guarantee ?? row.warranty, 'guarantee');
+  maybeAppend('Start Time', row.start_time ?? row.startTime, 'start time');
+  maybeAppend('Speed', row.speed ?? row.delivery_speed, 'speed');
+  maybeAppend('Drop Rate', row.drop_rate ?? row.dropRate ?? row.drop, 'drop');
+  maybeAppend('Quality', row.quality, 'quality');
+  maybeAppend('Link Example', row.link_example ?? row.example_link ?? row.sample_link, 'example');
+
+  const combined = [rawDesc, ...extraLines].filter(Boolean).join('\n').trim();
+  return combined.slice(0, 1000);
+}
+
+function extractAvgTimeFromRow(row: Record<string, unknown>, description: string, name: string): string {
+  const candidates: unknown[] = [
+    row.average_time,
+    row.avg_time,
+    row.avgTime,
+    row.averageTime,
+    row.avgtime,
+    row.avg_time_text,
+    row.average_time_text,
+    row.avg_delivery_time,
+    row.average_delivery_time,
+    row.avg_completion_time,
+    row.average_completion_time,
+    row.delivery_time,
+    row.estimated_time,
+    row.completion_time,
+    row.processing_time,
+    row.execution_time,
+    row.duration,
+    row.time,
+    row.eta,
+    row.avg,
+    row.average,
+  ];
+  for (const cand of candidates) {
+    const formatted = formatAvgTimeWithUnit(cand);
+    if (formatted) return formatted;
+  }
+
+  // Handle explicit seconds/minutes numeric fields if provided
+  const rawSeconds = parseNumericField(row.average_time_seconds ?? row.avg_time_seconds);
+  if (Number.isFinite(rawSeconds) && rawSeconds > 0) {
+    const totalMinutes = Math.max(1, Math.round(rawSeconds / 60));
+    const formatted = formatAvgTimeWithUnit(totalMinutes);
+    if (formatted) return formatted;
+  }
+  const rawMinutes = parseNumericField(row.average_time_minutes ?? row.avg_time_minutes ?? row.avg_mins);
+  if (Number.isFinite(rawMinutes) && rawMinutes > 0) {
+    const formatted = formatAvgTimeWithUnit(Math.round(rawMinutes));
+    if (formatted) return formatted;
+  }
+
+  const timeInTextRegex =
+    /(?:average|avg\.?)\s*(?:delivery\s*|completion\s*)?time\s*[:\-–—]\s*([^\n\r|•\]]{1,48})/i;
+  if (description) {
+    const descMatch = timeInTextRegex.exec(description);
+    if (descMatch && descMatch[1]) {
+      const formatted = formatAvgTimeWithUnit(descMatch[1]);
+      if (formatted) return formatted;
+    }
+  }
+  if (name) {
+    const nameMatch = timeInTextRegex.exec(name);
+    if (nameMatch && nameMatch[1]) {
+      const formatted = formatAvgTimeWithUnit(nameMatch[1]);
+      if (formatted) return formatted;
+    }
+  }
+
+  return '';
+}
+
 export function parseProviderServicesResponse(data: unknown): ParsedProviderService[] {
   let rows: unknown[] | null = null;
   if (Array.isArray(data)) {
@@ -423,30 +649,8 @@ export function parseProviderServicesResponse(data: unknown): ParsedProviderServ
     if (!name) continue;
 
     const dripFeed = parseBooleanFlag(row.dripfeed ?? row.drip_feed ?? row.dripFeed ?? row.drip_feed_active);
-    const description = String(row.desc ?? row.description ?? row.details ?? '').trim().slice(0, 1000);
-
-    const rawAvgCandidate =
-      row.average_time ??
-      row.avg_time ??
-      row.avgTime ??
-      row.delivery_time ??
-      row.estimated_time ??
-      row.completion_time ??
-      row.time ??
-      row.eta;
-    let avgTime = '';
-    if (rawAvgCandidate !== undefined && rawAvgCandidate !== null) {
-      const cleaned = String(rawAvgCandidate).trim();
-      if (cleaned && !/^(null|undefined|n\/a|-)$/i.test(cleaned)) {
-        avgTime = cleaned.slice(0, 64);
-      }
-    }
-    if (!avgTime && description) {
-      const descMatch = /(?:average|avg)\s*time\s*[:\-]\s*([^\n\r|•]{2,48})/i.exec(description);
-      if (descMatch && descMatch[1]) {
-        avgTime = descMatch[1].trim().slice(0, 64);
-      }
-    }
+    const description = buildServiceDetailsDescription(row);
+    const avgTime = extractAvgTimeFromRow(row, description, name);
 
     out.push({
       providerServiceId: String(rawSvcId).trim().slice(0, 64),

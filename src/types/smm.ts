@@ -97,6 +97,7 @@ export interface SmmService {
   min: number;
   max: number;
   avgTime: string;
+  rawAvgTime?: string;
   refill: boolean;
   dripFeed: boolean;
   cancel: boolean;

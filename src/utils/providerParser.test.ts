@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildServiceDetailsDescription,
   extractProviderError,
+  formatAvgTimeWithUnit,
   isPrivateOrBlockedIp,
   normalizeProviderUrl,
   parseBooleanFlag,
@@ -221,3 +223,69 @@ test('parseProviderOrderCreateResponse and batch status handle scalar and array 
   assert.equal(arrayBatch['11']?.charge, 0.4);
 });
 
+test('formatAvgTimeWithUnit always outputs explicit hour(s)/minute(s) units', () => {
+  assert.equal(formatAvgTimeWithUnit('15'), '15 minutes');
+  assert.equal(formatAvgTimeWithUnit('1'), '1 minute');
+  assert.equal(formatAvgTimeWithUnit('60'), '1 hour');
+  assert.equal(formatAvgTimeWithUnit('90'), '1 hour 30 minutes');
+  assert.equal(formatAvgTimeWithUnit('120'), '2 hours');
+  assert.equal(formatAvgTimeWithUnit('01:25'), '1 hour 25 minutes');
+  assert.equal(formatAvgTimeWithUnit('00:15'), '15 minutes');
+  assert.equal(formatAvgTimeWithUnit('02:00:00'), '2 hours');
+  assert.equal(formatAvgTimeWithUnit('1h 30m'), '1 hour 30 minutes');
+  assert.equal(formatAvgTimeWithUnit('30-60 mins'), '30–60 minutes');
+  assert.equal(formatAvgTimeWithUnit('1-2 hrs'), '1–2 hours');
+  assert.equal(formatAvgTimeWithUnit('10-20'), '10–20 minutes');
+  assert.equal(formatAvgTimeWithUnit({ hours: 2, minutes: 5 }), '2 hours 5 minutes');
+  assert.equal(formatAvgTimeWithUnit('N/A'), '');
+  assert.equal(formatAvgTimeWithUnit('00:00'), '');
+});
+
+test('buildServiceDetailsDescription and parseProviderServicesResponse preserve refill policies and avgTime', () => {
+  const desc = buildServiceDetailsDescription({
+    description: 'High quality real followers.\nDo not change username.',
+    refill_days: 30,
+    start_time: '0-1 hour',
+    speed: '5K/day',
+  });
+  assert.match(desc, /High quality real followers/);
+  assert.match(desc, /Refill Policy: 30 days/);
+  assert.match(desc, /Start Time: 0-1 hour/);
+  assert.match(desc, /Speed: 5K\/day/);
+
+  const parsed = parseProviderServicesResponse([
+    {
+      service: 501,
+      name: 'Spotify Plays',
+      category: 'Spotify',
+      rate: '0.50',
+      min: 100,
+      max: 50000,
+      average_time: '01:15',
+      description: 'Organic plays.\nRefill: Lifetime refill guarantee.',
+    },
+    {
+      service: 502,
+      name: 'IG Likes',
+      category: 'Instagram',
+      rate: '0.20',
+      min: 10,
+      max: 10000,
+      description: '<p><b>Avg. Time:</b> 2 Hours 10 Minutes</p><br>Refill: 30 days',
+    },
+    {
+      service: 503,
+      name: 'YT Views',
+      category: 'YouTube',
+      rate: '1.00',
+      min: 100,
+      max: 50000,
+      average_time_seconds: 5400,
+    },
+  ]);
+  assert.equal(parsed[0].avgTime, '1 hour 15 minutes');
+  assert.match(parsed[0].description, /Lifetime refill guarantee/);
+  assert.equal(parsed[1].avgTime, '2 hours 10 minutes');
+  assert.doesNotMatch(parsed[1].description, /<b>|<p>|<br>/i);
+  assert.equal(parsed[2].avgTime, '1 hour 30 minutes');
+});

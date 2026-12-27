@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, FileImage, Loader2, Upload, Wallet, Zap } from 'lucide-react';
+import { CheckCircle2, FileImage, Loader2, Upload, Wallet } from 'lucide-react';
 import {
   buildEnabledManualMethods,
   PaymentMethodSelector,
@@ -243,19 +243,10 @@ export function AddFundsPage() {
         >
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-base font-semibold text-[var(--text)]">Deposit &amp; Instant Wallet Top-Up</h3>
-              {siteSettings.autoApproveDeposits && (
-                <span
-                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded whitespace-nowrap shrink-0"
-                  style={{ backgroundColor: 'var(--success-soft)', color: 'var(--success-text)' }}
-                >
-                  <Zap className="w-3 h-3" />
-                  Instant Credit up to {formatPrice(siteSettings.autoApproveMaxAmount ?? 500, 2)}
-                </span>
-              )}
+              <h3 className="text-base font-semibold text-[var(--text)]">Submit Payment Proof</h3>
             </div>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">
-              Select a payment channel, transfer your funds, and submit your unique transaction reference ID to update your balance.
+              Select a payment channel, transfer your funds, and upload your receipt with the transaction reference ID. Funds are added after admin verification.
             </p>
           </div>
 

@@ -40,7 +40,6 @@ import {
   placeOrderServer,
   processAwaitingStockOrders,
   refundOrderInTx,
-  submitAndAutoCreditPaymentProof,
   syncAllProviderCatalogsAndPrices,
   syncOrdersWithProviders,
 } from '../logic/ordersAndLedger.ts';
@@ -83,7 +82,7 @@ import {
 } from '../validation.ts';
 import { computeResellerPrice, detectPriceChange, roundCurrency } from '../../src/utils/smm.ts';
 import { isServiceLossRisk, redactApiKeyFromText } from '../../src/utils/autoPurchase.ts';
-import { normalizeProviderUrl } from '../../src/utils/providerParser.ts';
+import { formatAvgTimeWithUnit, normalizeProviderUrl } from '../../src/utils/providerParser.ts';
 import { INITIAL_SERVICES } from '../../src/data/mockData.ts';
 import {
   canModifyAdminTarget,
@@ -427,44 +426,6 @@ apiRouter.post('/payments/proof', requireActiveUser, async (req: AuthenticatedRe
         error: `Reference "${cleanRef}" has already been submitted. Each transaction ID can only be credited once.`,
       });
       return;
-    }
-
-    const autoApproveEnabled = sData.autoApproveDeposits !== false;
-    const autoApproveMaxAmount = Number(sData.autoApproveMaxAmount ?? 500);
-    const eligibleForAutoCredit =
-      autoApproveEnabled && d.amount <= autoApproveMaxAmount && cleanRef.length >= 5;
-
-    if (eligibleForAutoCredit) {
-      try {
-        const creditRes = await submitAndAutoCreditPaymentProof({
-          userId: req.authUser!.uid,
-          userEmail: String(req.authUser!.email || ''),
-          method: d.method,
-          amount: roundCurrency(d.amount, 2),
-          referenceId: cleanRef,
-          note: d.note || 'Instant wallet top-up.',
-          screenshotLabel: d.screenshotLabel,
-          screenshotPreviewUrl: d.screenshotPreviewUrl || '',
-          reviewedBy: 'Auto-Verified Deposit',
-          reason: `Instant wallet credit verified (${cleanRef})`,
-        });
-        res.status(201).json({
-          ok: true,
-          proofId: creditRes.proofId,
-          transactionId: creditRes.transactionId,
-          status: 'Approved',
-          autoApproved: true,
-          amountCredited: creditRes.amountCredited,
-          newBalance: creditRes.balanceAfter,
-        });
-        return;
-      } catch (autoErr) {
-        if ((autoErr as { statusCode?: number })?.statusCode === 409) {
-          res.status(409).json({ error: (autoErr as Error).message });
-          return;
-        }
-        throw autoErr;
-      }
     }
 
     const proofRef = adminDb.collection('paymentProofs').doc();
@@ -1842,7 +1803,10 @@ apiRouter.post('/admin/services/import', requirePermission('manageServices'), as
           ratePer1000: sellRate,
           min: safeMin,
           max: safeMax,
-          avgTime: item.avgTime || String(rawData?.avgTime || '').trim() || 'Not specified',
+          avgTime:
+            formatAvgTimeWithUnit(item.avgTime) ||
+            formatAvgTimeWithUnit(rawData?.avgTime) ||
+            'Not specified',
           refill: item.refill !== undefined ? Boolean(item.refill) : Boolean(rawData?.refill),
           dripFeed: item.dripFeed !== undefined ? Boolean(item.dripFeed) : Boolean(rawData?.dripFeed),
           cancel: item.cancel !== undefined ? Boolean(item.cancel) : Boolean(rawData?.cancel),

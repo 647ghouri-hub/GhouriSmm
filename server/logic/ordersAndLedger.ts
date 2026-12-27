@@ -20,6 +20,7 @@ import {
   isServiceLossRisk,
   redactApiKeyFromText,
 } from '../../src/utils/autoPurchase.ts';
+import { formatAvgTimeWithUnit } from '../../src/utils/providerParser.ts';
 import type { OrderStatus, ServiceType } from '../../src/types/smm.ts';
 
 import {
@@ -1232,13 +1233,21 @@ export async function syncAllProviderCatalogsAndPrices(params?: {
       checkedProviders += 1;
 
       if (upstream.length === 0) continue;
-      const upstreamMap = new Map(upstream.map((u) => [u.providerServiceId, u]));
+      const upstreamMap = new Map(upstream.map((u) => [String(u.providerServiceId).trim(), u]));
       const svcSnap = await adminDb.collection('services').where('providerId', '==', pDoc.id).get();
-      const batch = adminDb.batch();
+      let batch = adminDb.batch();
+      let batchOps = 0;
+      const commitIfNeeded = async (force = false) => {
+        if (batchOps >= 400 || (force && batchOps > 0)) {
+          await batch.commit();
+          batch = adminDb.batch();
+          batchOps = 0;
+        }
+      };
 
       for (const sDoc of svcSnap.docs) {
         const s = sDoc.data();
-        const up = upstreamMap.get(String(s.providerServiceId));
+        const up = upstreamMap.get(String(s.providerServiceId || '').trim());
 
         if (!up) {
           unavailableCount += 1;
@@ -1248,6 +1257,8 @@ export async function syncAllProviderCatalogsAndPrices(params?: {
             autoDisabledReason: 'provider_removed',
             updatedAt: FieldValue.serverTimestamp(),
           });
+          batchOps += 1;
+          await commitIfNeeded();
           continue;
         }
 
@@ -1285,19 +1296,41 @@ export async function syncAllProviderCatalogsAndPrices(params?: {
           }
         }
 
-        const upAvgTime = up.avgTime ? String(up.avgTime).trim().slice(0, 64) : '';
-        const avgTimeChanged = Boolean(upAvgTime && upAvgTime !== String(s.avgTime || '').trim());
+        const upAvgTime = formatAvgTimeWithUnit(up.avgTime) || 'Not specified';
+        const avgTimeChanged = upAvgTime !== String(s.avgTime || '').trim();
         if (avgTimeChanged) {
           updates.avgTime = upAvgTime;
         }
 
-        if (Object.keys(updates).length > 1 || rateChanged || avgTimeChanged || lossRisk !== Boolean(s.lossRisk)) {
+        const upDesc = String(up.description || '').trim().slice(0, 1000);
+        const descChanged = Boolean(upDesc && upDesc !== String(s.description || '').trim());
+        if (descChanged) {
+          updates.description = upDesc;
+        }
+
+        if (Boolean(up.refill) !== Boolean(s.refill)) updates.refill = Boolean(up.refill);
+        if (Boolean(up.dripFeed) !== Boolean(s.dripFeed)) updates.dripFeed = Boolean(up.dripFeed);
+        if (Boolean(up.cancel) !== Boolean(s.cancel)) updates.cancel = Boolean(up.cancel);
+        if (Number.isFinite(up.min) && up.min >= 1 && Number(s.min) !== up.min) updates.min = up.min;
+        if (Number.isFinite(up.max) && up.max >= up.min && Number(s.max) !== up.max) updates.max = up.max;
+
+        const hasChanges =
+          Object.keys(updates).length > 2 ||
+          Boolean(s.providerUnavailable) ||
+          rateChanged ||
+          avgTimeChanged ||
+          descChanged ||
+          lossRisk !== Boolean(s.lossRisk);
+
+        if (hasChanges) {
           updates.updatedAt = FieldValue.serverTimestamp();
           batch.update(sDoc.ref, updates);
+          batchOps += 1;
+          await commitIfNeeded();
         }
       }
 
-      await batch.commit();
+      await commitIfNeeded(true);
     } catch {
       // Continue syncing remaining providers
     }
@@ -1306,7 +1339,7 @@ export async function syncAllProviderCatalogsAndPrices(params?: {
   await appendAuditLog({
     actorUid: params?.actorUid || 'system',
     actorEmail: params?.actorEmail || 'system@ghourismm.com',
-    action: 'Synced Catalog Prices & Safety',
+    action: 'Synced Catalog Prices, Times & Details',
     target: `${checkedProviders} providers`,
     detail: `Price changes: ${changedCount}, Loss risk: ${lossRiskCount}, Auto-adjusted: ${autoAdjustedCount}, Unavailable hidden: ${unavailableCount}.`,
     severity: lossRiskCount > 0 || unavailableCount > 0 ? 'warning' : 'info',
@@ -1574,8 +1607,8 @@ export async function ensureDefaultSettingsAndCatalog(): Promise<void> {
     if (!existing?.currencyRates) patch.currencyRates = DEFAULT_SITE_SETTINGS.currencyRates;
     if (!existing?.whatsappNumber) patch.whatsappNumber = DEFAULT_SITE_SETTINGS.whatsappNumber;
     if (!existing?.adminSessionDuration) patch.adminSessionDuration = '12h';
-    if (existing?.autoApproveDeposits === undefined) {
-      patch.autoApproveDeposits = DEFAULT_SITE_SETTINGS.autoApproveDeposits;
+    if (existing?.autoApproveDeposits !== false) {
+      patch.autoApproveDeposits = false;
     }
     if (existing?.autoApproveMaxAmount === undefined) {
       patch.autoApproveMaxAmount = DEFAULT_SITE_SETTINGS.autoApproveMaxAmount;
