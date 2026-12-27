@@ -75,8 +75,8 @@ test('buildRealCategoryOptions preserves exact DB category names, keeps Premium 
   ];
 
   const allCats = buildRealCategoryOptions(list, 'all');
-  assert.equal(allCats[0].name, 'Premium Facebook Services');
-  assert.equal(allCats[1].name, 'Premium Services');
+  assert.equal(allCats[0].name, 'Premium Services');
+  assert.equal(allCats[1].name, 'Premium Facebook Services');
   assert.ok(allCats.some((c) => c.name === 'Facebook Monetization Followers'));
   assert.ok(allCats.some((c) => c.name === 'Facebook Video Views'));
   assert.ok(allCats.some((c) => c.name === 'Facebook Comments'));

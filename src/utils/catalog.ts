@@ -42,8 +42,8 @@ export const MAIN_ICON_FILTERS: Array<{ key: CatalogFilterKey; label: string }> 
   { key: 'whatsapp', label: 'WhatsApp' },
 ];
 
-const CHEAPEST_REGEX = /\b(cheapest|cheap|budget|lowest\s*price|economy|super\s*cheap)\b/i;
-const BEST_REGEX = /\b(best\s*services?|best\s*sellers?|bestsellers?|top\s*rated|most\s*popular|recommended|best)\b/i;
+const CHEAPEST_REGEX = /^[\s\p{Extended_Pictographic}\p{Symbol}\p{Punctuation}]*(cheapest|cheap)\s*(services?|smm|panel)?[\s\p{Extended_Pictographic}\p{Symbol}\p{Punctuation}]*$/iu;
+const BEST_REGEX = /^[\s\p{Extended_Pictographic}\p{Symbol}\p{Punctuation}]*(best|top\s*rated|most\s*popular|recommended)\s*(services?|sellers?)?[\s\p{Extended_Pictographic}\p{Symbol}\p{Punctuation}]*$/iu;
 const PREMIUM_VPN_REGEX = /\b(premium\s*vpn|vpn|nord\s*vpn|express\s*vpn|surfshark|proton\s*vpn|cyberghost)\b/i;
 const PREMIUM_REGEX = /\b(premium|vip|exclusive|elite|featured|signature)\b/i;
 const SUBSCRIPTIONS_REGEX = /\b(subscriptions?|subscription\s*plans?|netflix|disney\+?|prime\s*video|hbo\s*max|chatgpt\s*plus|canva\s*pro|capcut\s*pro|adobe\s*creative|streaming\s*accounts?)\b/i;
@@ -58,21 +58,24 @@ export function getTopPriorityRank(
   if (service.id !== undefined && PINNED_TOP_SERVICE_IDS.has(Number(service.id))) {
     return -1;
   }
-  const category = String(service.category || '');
-  const haystack = `${category} ${service.name || ''}`;
-  const isSpotifyPremium = /\bspotify\s+premium\b/i.test(category) || /\bspotify\s+premium\b/i.test(haystack);
+  const category = String(service.category || '').trim();
+  const name = String(service.name || '').trim();
+  const isSpotifyPremium =
+    /\bspotify\s+premium\b/i.test(category) || /\bspotify\s+premium\b/i.test(name);
+  const isExactTopPremiumCat =
+    /^[\s\p{Extended_Pictographic}\p{Symbol}\p{Punctuation}]*(premium|vip)\s*(services?|packages?|accounts?|bundle)?[\s\p{Extended_Pictographic}\p{Symbol}\p{Punctuation}]*$/iu.test(
+      category
+    );
   if (PINNED_FREE_VIEWS_CAT_REGEX.test(category)) return -1;
-  // Check category first for crisp ordering, then full name
   if (CHEAPEST_REGEX.test(category)) return 0;
   if (BEST_REGEX.test(category)) return 1;
   if (PREMIUM_VPN_REGEX.test(category)) return 2;
-  if (PREMIUM_REGEX.test(category) && !isSpotifyPremium) return 3;
+  if (isExactTopPremiumCat) return 3;
   if (SUBSCRIPTIONS_REGEX.test(category)) return 4;
-  if (CHEAPEST_REGEX.test(haystack)) return 0;
-  if (BEST_REGEX.test(haystack)) return 1;
-  if (PREMIUM_VPN_REGEX.test(haystack)) return 2;
-  if (PREMIUM_REGEX.test(haystack) && !isSpotifyPremium) return 3;
-  if (SUBSCRIPTIONS_REGEX.test(haystack)) return 4;
+  if (PREMIUM_REGEX.test(category) && !isSpotifyPremium) return 5;
+  if (PREMIUM_VPN_REGEX.test(name)) return 2;
+  if (PREMIUM_REGEX.test(name) && !isSpotifyPremium) return 5;
+  if (SUBSCRIPTIONS_REGEX.test(name)) return 4;
   return 99;
 }
 
