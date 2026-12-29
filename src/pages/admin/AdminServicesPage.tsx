@@ -46,6 +46,9 @@ export function AdminServicesPage() {
     deleteCategory,
     updateServiceDetails,
     bulkServicesAction,
+    refreshCatalog,
+    catalogRefreshing,
+    catalogLastUpdatedAt,
     showToast,
   } = useAppState();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -603,6 +606,9 @@ export function AdminServicesPage() {
           <h2 className="text-base font-semibold text-[var(--text)]">Services &amp; Margin Control ({services.length})</h2>
           <p className="text-xs text-[var(--text-muted)]">
             Import services from connected providers, configure markups, sync upstream costs, and manage catalog visibility.
+            {catalogLastUpdatedAt
+              ? ` · Cached ${new Date(catalogLastUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+              : ''}
           </p>
         </div>
 
@@ -634,6 +640,20 @@ export function AdminServicesPage() {
               <span>Seed Starter Catalog</span>
             </button>
           )}
+          <button
+            type="button"
+            disabled={catalogRefreshing}
+            onClick={() => void refreshCatalog({ force: true })}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--card-hover)] text-[var(--text)] cursor-pointer disabled:opacity-60"
+            title="Force refresh services and categories from Firestore"
+          >
+            {catalogRefreshing ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--primary)]" />
+            ) : (
+              <Database className="w-3.5 h-3.5 text-[var(--primary)]" />
+            )}
+            <span>{catalogRefreshing ? 'Refreshing...' : 'Refresh Catalog'}</span>
+          </button>
           <button
             type="button"
             disabled={syncingPrices}

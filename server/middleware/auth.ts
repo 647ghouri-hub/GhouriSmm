@@ -17,6 +17,50 @@ import {
   isIamPermissionError,
   isOwnerEmailMatch,
 } from '../firebaseAdmin.ts';
+import { isQuotaExceededError } from '../../src/utils/catalogCache.ts';
+
+const STANDING_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const STANDING_STALE_MAX_MS = 60 * 60 * 1000; // 60 minutes stale fallback on quota errors
+
+interface CachedUserStanding {
+  suspended: boolean;
+  updatedAt: number;
+}
+
+interface CachedAdminStanding {
+  isAdmin: boolean;
+  role: AdminRole;
+  permissions: AdminPermissions;
+  suspended: boolean;
+  emailLower: string;
+  updatedAt: number;
+}
+
+const userStandingCache = new Map<string, CachedUserStanding>();
+const adminStandingCache = new Map<string, CachedAdminStanding>();
+const bootstrappedOwnerUids = new Set<string>();
+
+export function invalidateUserStandingCache(uid?: string): void {
+  if (!uid) {
+    userStandingCache.clear();
+    return;
+  }
+  userStandingCache.delete(uid);
+}
+
+export function invalidateAdminStandingCache(uidOrEmail?: string): void {
+  if (!uidOrEmail) {
+    adminStandingCache.clear();
+    return;
+  }
+  const norm = uidOrEmail.trim().toLowerCase();
+  adminStandingCache.delete(uidOrEmail);
+  for (const [key, entry] of adminStandingCache.entries()) {
+    if (key === uidOrEmail || key.startsWith(`${uidOrEmail}:`) || entry.emailLower === norm) {
+      adminStandingCache.delete(key);
+    }
+  }
+}
 
 export interface AuthenticatedRequest extends Request {
   authUser?: DecodedIdToken;
@@ -98,18 +142,50 @@ export async function requireActiveUser(
 ): Promise<void> {
   await requireAuth(req, res, async () => {
     const decoded = req.authUser!;
+    if (isOwnerEmailMatch(decoded)) {
+      next();
+      return;
+    }
+
+    const now = Date.now();
+    const cached = userStandingCache.get(decoded.uid);
+    if (cached && now - cached.updatedAt < STANDING_CACHE_TTL_MS) {
+      if (cached.suspended) {
+        res.status(403).json({ error: 'Account is suspended. Contact support.' });
+        return;
+      }
+      next();
+      return;
+    }
+
     try {
       const userSnap = await adminDb.collection('users').doc(decoded.uid).get();
-      if (userSnap.exists && userSnap.data()?.status === 'Suspended') {
+      const suspended = Boolean(userSnap.exists && userSnap.data()?.status === 'Suspended');
+      userStandingCache.set(decoded.uid, { suspended, updatedAt: now });
+      if (suspended) {
         res.status(403).json({ error: 'Account is suspended. Contact support.' });
         return;
       }
       next();
     } catch (err) {
+      if (isQuotaExceededError(err) && cached && now - cached.updatedAt < STANDING_STALE_MAX_MS) {
+        if (cached.suspended) {
+          res.status(403).json({ error: 'Account is suspended. Contact support.' });
+          return;
+        }
+        next();
+        return;
+      }
       if (isIamPermissionError(err) && req.authToken) {
         try {
           const restUser = await fetchFirestoreDocViaCallerToken('users', decoded.uid, req.authToken);
-          if (restUser.ok && restUser.exists && restUser.doc?.fields?.status?.stringValue === 'Suspended') {
+          const suspended = Boolean(
+            restUser.ok && restUser.exists && restUser.doc?.fields?.status?.stringValue === 'Suspended'
+          );
+          if (restUser.ok) {
+            userStandingCache.set(decoded.uid, { suspended, updatedAt: now });
+          }
+          if (suspended) {
             res.status(403).json({ error: 'Account is suspended. Contact support.' });
             return;
           }
@@ -118,6 +194,13 @@ export async function requireActiveUser(
         } catch {
           // Fall through to 503 if REST verification itself fails
         }
+      }
+      if (isQuotaExceededError(err)) {
+        res.status(429).json({
+          error: 'QUOTA_EXCEEDED',
+          message: 'Firestore read quota exceeded. Please try again shortly.',
+        });
+        return;
       }
       if (isFirestoreDatabaseNotFoundError(err)) {
         res.status(503).json({
@@ -152,6 +235,51 @@ export async function requireAdmin(
     }
 
     const normEmail = (decoded.email || '').trim().toLowerCase();
+    const sessionDuration = '7d' as const;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const authTime = decoded.auth_time || decoded.iat || 0;
+    if (isSessionExpired(authTime, nowSeconds, sessionDuration)) {
+      res.status(401).json({
+        error: 'ADMIN_SESSION_EXPIRED',
+        message: 'Admin session expired after 7 days. Please sign in again.',
+      });
+      return;
+    }
+
+    // Fast path: verified owner email requires ZERO Firestore reads on repeat actions (Test / Refresh / etc.)
+    if (isOwnerEmailMatch(decoded)) {
+      if (!bootstrappedOwnerUids.has(decoded.uid)) {
+        bootstrappedOwnerUids.add(decoded.uid);
+        void ensureUserAndAdminBootstrap(decoded).catch(() => {
+          bootstrappedOwnerUids.delete(decoded.uid);
+        });
+      }
+      req.isAdmin = true;
+      req.adminRole = 'owner';
+      req.adminPermissions = createFullOwnerPermissions();
+      next();
+      return;
+    }
+
+    // Cached standing for non-owner admins (10m TTL, invalidated on any team change)
+    const nowMs = Date.now();
+    const cacheKey = `${decoded.uid}:${normEmail}`;
+    const cached = adminStandingCache.get(cacheKey);
+    if (cached && nowMs - cached.updatedAt < STANDING_CACHE_TTL_MS) {
+      if (!cached.isAdmin) {
+        res.status(403).json({ error: 'Administrator privileges required.' });
+        return;
+      }
+      if (cached.suspended) {
+        res.status(403).json({ error: 'Your administrator access has been suspended by the Owner.' });
+        return;
+      }
+      req.isAdmin = true;
+      req.adminRole = cached.role;
+      req.adminPermissions = cached.permissions;
+      next();
+      return;
+    }
 
     try {
       const [emailAdminSnap, uidAdminSnap] = await Promise.all([
@@ -160,34 +288,28 @@ export async function requireAdmin(
       ]);
       const adminSnap = emailAdminSnap && emailAdminSnap.exists ? emailAdminSnap : uidAdminSnap;
 
-      const sessionDuration = '7d' as const;
-      const nowSeconds = Math.floor(Date.now() / 1000);
-      const authTime = decoded.auth_time || decoded.iat || 0;
-      if (isSessionExpired(authTime, nowSeconds, sessionDuration)) {
-        res.status(401).json({
-          error: 'ADMIN_SESSION_EXPIRED',
-          message: `Admin session expired after ${sessionDuration === '7d' ? '7 days' : '12 hours'}. Please sign in again.`,
-        });
-        return;
-      }
-
-      if (isOwnerEmailMatch(decoded)) {
-        if (!adminSnap.exists) {
-          await ensureUserAndAdminBootstrap(decoded).catch(() => {});
-        }
-        req.isAdmin = true;
-        req.adminRole = 'owner';
-        req.adminPermissions = createFullOwnerPermissions();
-        next();
-        return;
-      }
-
       if (!adminSnap.exists) {
         const boot = await ensureUserAndAdminBootstrap(decoded);
         if (!boot.isAdmin) {
+          adminStandingCache.set(cacheKey, {
+            isAdmin: false,
+            role: 'user',
+            permissions: sanitizePermissionsForAdmin(null),
+            suspended: false,
+            emailLower: normEmail,
+            updatedAt: nowMs,
+          });
           res.status(403).json({ error: 'Administrator privileges required.' });
           return;
         }
+        adminStandingCache.set(cacheKey, {
+          isAdmin: true,
+          role: boot.role,
+          permissions: boot.permissions,
+          suspended: false,
+          emailLower: normEmail,
+          updatedAt: nowMs,
+        });
         req.isAdmin = true;
         req.adminRole = boot.role;
         req.adminPermissions = boot.permissions;
@@ -197,41 +319,57 @@ export async function requireAdmin(
 
       const adminData = adminSnap.data()!;
       if (adminData.status === 'Suspended') {
+        adminStandingCache.set(cacheKey, {
+          isAdmin: true,
+          role: 'admin',
+          permissions: sanitizePermissionsForAdmin(null),
+          suspended: true,
+          emailLower: normEmail,
+          updatedAt: nowMs,
+        });
         res.status(403).json({ error: 'Your administrator access has been suspended by the Owner.' });
         return;
       }
 
-      req.isAdmin = true;
-      req.adminRole = 'admin';
-      req.adminPermissions =
+      const resolvedPerms =
         adminData.permissions && typeof adminData.permissions === 'object'
           ? sanitizePermissionsForAdmin(adminData.permissions)
           : createDefaultAdminPermissions();
+
+      adminStandingCache.set(cacheKey, {
+        isAdmin: true,
+        role: 'admin',
+        permissions: resolvedPerms,
+        suspended: false,
+        emailLower: normEmail,
+        updatedAt: nowMs,
+      });
+
+      req.isAdmin = true;
+      req.adminRole = 'admin';
+      req.adminPermissions = resolvedPerms;
       next();
     } catch (err) {
-      // Starter Tier / missing server IAM fallback: verify owner match or check caller's own
+      if (isQuotaExceededError(err) && cached && nowMs - cached.updatedAt < STANDING_STALE_MAX_MS) {
+        if (!cached.isAdmin) {
+          res.status(403).json({ error: 'Administrator privileges required.' });
+          return;
+        }
+        if (cached.suspended) {
+          res.status(403).json({ error: 'Your administrator access has been suspended by the Owner.' });
+          return;
+        }
+        req.isAdmin = true;
+        req.adminRole = cached.role;
+        req.adminPermissions = cached.permissions;
+        next();
+        return;
+      }
+
+      // Starter Tier / missing server IAM fallback: verify caller's own
       // admins/{email} document via Firestore REST using the caller's own Firebase ID token.
       if (isIamPermissionError(err) && req.authToken) {
         try {
-          const sessionDuration: '12h' | '7d' = '7d';
-          const nowSeconds = Math.floor(Date.now() / 1000);
-          const authTime = decoded.auth_time || decoded.iat || 0;
-          if (isSessionExpired(authTime, nowSeconds, sessionDuration)) {
-            res.status(401).json({
-              error: 'ADMIN_SESSION_EXPIRED',
-              message: `Admin session expired after ${sessionDuration === '7d' ? '7 days' : '12 hours'}. Please sign in again.`,
-            });
-            return;
-          }
-
-          if (isOwnerEmailMatch(decoded)) {
-            req.isAdmin = true;
-            req.adminRole = 'owner';
-            req.adminPermissions = createFullOwnerPermissions();
-            next();
-            return;
-          }
-
           let adminRest = normEmail
             ? await fetchFirestoreDocViaCallerToken('admins', normEmail, req.authToken)
             : ({ ok: true, exists: false } as const);
@@ -255,6 +393,14 @@ export async function requireAdmin(
 
           const fields = adminRest.doc.fields;
           if (fields.status?.stringValue === 'Suspended') {
+            adminStandingCache.set(cacheKey, {
+              isAdmin: true,
+              role: 'admin',
+              permissions: sanitizePermissionsForAdmin(null),
+              suspended: true,
+              emailLower: normEmail,
+              updatedAt: nowMs,
+            });
             res.status(403).json({ error: 'Your administrator access has been suspended by the Owner.' });
             return;
           }
@@ -270,6 +416,15 @@ export async function requireAdmin(
           } else {
             resolvedPerms = createDefaultAdminPermissions();
           }
+
+          adminStandingCache.set(cacheKey, {
+            isAdmin: true,
+            role: 'admin',
+            permissions: resolvedPerms,
+            suspended: false,
+            emailLower: normEmail,
+            updatedAt: nowMs,
+          });
 
           req.isAdmin = true;
           req.adminRole = 'admin';

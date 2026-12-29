@@ -4,49 +4,83 @@ import { ArrowRight, Search } from 'lucide-react';
 import { DataTable, DataTableColumn } from '../../components/ui/DataTable';
 import { PlatformIcon } from '../../components/ui/PlatformIcon';
 import { useAppState } from '../../context/AppStateContext';
-import { PLATFORMS } from '../../data/mockData';
 import { SmmService } from '../../types/smm';
-import { getTopPriorityRank } from '../../utils/catalog';
-import { filterServices, paginateItems } from '../../utils/smm';
+import {
+  type CatalogFilterKey,
+  getTopPriorityRank,
+  serviceMatchesFilter,
+} from '../../utils/catalog';
+import { paginateItems } from '../../utils/smm';
+
+const PLATFORM_TABS: Array<{ key: CatalogFilterKey; label: string }> = [
+  { key: 'free', label: 'Free Services' },
+  { key: 'premium', label: 'Premium' },
+  { key: 'premium_vpn', label: 'Premium VPNs' },
+  { key: 'subscriptions', label: 'Subscriptions' },
+  { key: 'instagram', label: 'Instagram' },
+  { key: 'tiktok', label: 'TikTok' },
+  { key: 'youtube', label: 'YouTube' },
+  { key: 'facebook', label: 'Facebook' },
+  { key: 'telegram', label: 'Telegram' },
+  { key: 'whatsapp', label: 'WhatsApp' },
+  { key: 'other', label: 'Other' },
+  { key: 'all', label: 'All' },
+];
 
 export function DashboardServicesPage() {
   const { services, categories, formatPrice } = useAppState();
-  const [category, setCategory] = useState('All');
+  const [selectedTab, setSelectedTab] = useState<CatalogFilterKey | null>(null);
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
 
   const visibleServices = useMemo(() => {
+    const enabledCatNames = new Map(categories.map((c) => [c.name, c.enabled]));
     return services.filter((s) => {
-      const cat = categories.find((c) => c.name === s.category);
-      return cat ? cat.enabled : true;
+      if (!s.enabled) return false;
+      const catEnabled = enabledCatNames.get(s.category);
+      return catEnabled !== undefined ? catEnabled : true;
     });
   }, [services, categories]);
 
-  const categoryOptions = useMemo(() => {
-    const ordered = [...categories]
-      .filter((c) => c.enabled)
-      .sort((a, b) => a.sortOrder - b.sortOrder)
-      .map((c) => c.name);
-    for (const s of visibleServices) {
-      if (s.enabled && !ordered.includes(s.category)) {
-        ordered.push(s.category);
-      }
-    }
-    const list = ordered.length > 0 ? ordered : [...PLATFORMS];
-    return [...list].sort((a, b) => {
-      const ra = getTopPriorityRank({ category: a, name: '' });
-      const rb = getTopPriorityRank({ category: b, name: '' });
-      if (ra !== rb) return ra - rb;
-      return 0;
+  const availableTabs = useMemo(() => {
+    return PLATFORM_TABS.filter((tab) => {
+      if (tab.key === 'all') return true;
+      return visibleServices.some((s) => serviceMatchesFilter(s, tab.key));
     });
-  }, [categories, visibleServices]);
+  }, [visibleServices]);
+
+  const activeTab: CatalogFilterKey = useMemo(() => {
+    if (selectedTab && availableTabs.some((t) => t.key === selectedTab)) {
+      return selectedTab;
+    }
+    const preferredOrder: CatalogFilterKey[] = ['free', 'instagram', 'tiktok', 'youtube', 'facebook', 'premium', 'all'];
+    for (const key of preferredOrder) {
+      if (availableTabs.some((t) => t.key === key)) return key;
+    }
+    return availableTabs[0]?.key ?? 'all';
+  }, [availableTabs, selectedTab]);
 
   const filtered = useMemo(() => {
-    const list = filterServices(visibleServices, query, category, true);
-    return [...list].sort((a, b) => getTopPriorityRank(a) - getTopPriorityRank(b));
-  }, [visibleServices, query, category]);
+    const q = query.trim().toLowerCase();
+    const list = visibleServices.filter((s) => {
+      if (!q && !serviceMatchesFilter(s, activeTab)) return false;
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.category.toLowerCase().includes(q) ||
+        String(s.id).includes(q) ||
+        s.description.toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      const ra = getTopPriorityRank(a);
+      const rb = getTopPriorityRank(b);
+      if (ra !== rb) return ra - rb;
+      return (a.sortOrder ?? a.id) - (b.sortOrder ?? b.id);
+    });
+  }, [visibleServices, query, activeTab]);
 
-  const paged = useMemo(() => paginateItems(filtered, page, 8), [filtered, page]);
+  const paged = useMemo(() => paginateItems(filtered, page, 20), [filtered, page]);
 
   const columns: DataTableColumn<SmmService>[] = [
     {
@@ -115,14 +149,14 @@ export function DashboardServicesPage() {
     <div className="space-y-5">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-1.5">
-          {['All', ...categoryOptions].map((cat) => {
-            const active = category === cat;
+          {availableTabs.map((tab) => {
+            const active = activeTab === tab.key;
             return (
               <button
-                key={cat}
+                key={tab.key}
                 type="button"
                 onClick={() => {
-                  setCategory(cat);
+                  setSelectedTab(tab.key);
                   setPage(1);
                 }}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[var(--radius)] border transition-colors cursor-pointer whitespace-nowrap ${
@@ -131,8 +165,8 @@ export function DashboardServicesPage() {
                     : 'border-[var(--border)] bg-[var(--card)] text-[var(--text-muted)] hover:text-[var(--text)]'
                 }`}
               >
-                <PlatformIcon platform={cat} className="w-3.5 h-3.5" />
-                <span>{cat}</span>
+                <PlatformIcon platform={tab.key} className="w-3.5 h-3.5" />
+                <span>{tab.label}</span>
               </button>
             );
           })}
@@ -157,7 +191,7 @@ export function DashboardServicesPage() {
       <DataTable
         columns={columns}
         data={paged.items}
-        rowKey={(s) => s.id}
+        rowKey={(s) => s.docId || s.id}
         page={paged.currentPage}
         totalPages={paged.totalPages}
         totalItems={paged.totalItems}

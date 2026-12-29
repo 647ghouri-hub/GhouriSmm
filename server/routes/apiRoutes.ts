@@ -22,6 +22,8 @@ import {
 } from '../crypto.ts';
 import {
   fetchFirestoreDocViaCallerToken,
+  invalidateAdminStandingCache,
+  invalidateUserStandingCache,
   requireActiveUser,
   requireAdmin,
   requireAuth,
@@ -83,6 +85,11 @@ import {
 import { computeResellerPrice, detectPriceChange, roundCurrency, safeSliceText } from '../../src/utils/smm.ts';
 import { isServiceLossRisk, redactApiKeyFromText } from '../../src/utils/autoPurchase.ts';
 import { formatAvgTimeWithUnit, normalizeProviderUrl } from '../../src/utils/providerParser.ts';
+import {
+  CATALOG_CACHE_TTL_MS,
+  QUOTA_BACKOFF_MS,
+  isQuotaExceededError,
+} from '../../src/utils/catalogCache.ts';
 import { INITIAL_SERVICES } from '../../src/data/mockData.ts';
 import {
   canModifyAdminTarget,
@@ -129,9 +136,143 @@ function handleServerError(
     });
     return;
   }
+  if (isQuotaExceededError(err)) {
+    res.status(429).json({
+      error: 'QUOTA_EXCEEDED',
+      message: 'Firestore read quota exceeded. Cached data will be used until quota resets.',
+    });
+    return;
+  }
   const msg = err instanceof Error ? err.message : fallback;
   res.status(400).json({ error: msg });
 }
+
+// ---------------------------------------------------------------------------
+// Shared 60-minute Public Catalog Cache (1 Firestore read/hr across ALL visitors)
+// ---------------------------------------------------------------------------
+interface PublicCatalogCache {
+  categories: Array<Record<string, unknown>>;
+  services: Array<Record<string, unknown>>;
+  updatedAt: number;
+}
+
+let publicCatalogCache: PublicCatalogCache | null = null;
+let publicCatalogQuotaBackoffUntil = 0;
+
+export function invalidatePublicCatalogCache(): void {
+  publicCatalogCache = null;
+  publicCatalogQuotaBackoffUntil = 0;
+}
+
+apiRouter.get('/catalog/public', async (_req, res) => {
+  const now = Date.now();
+  if (publicCatalogCache && now - publicCatalogCache.updatedAt < CATALOG_CACHE_TTL_MS) {
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600');
+    res.json({
+      categories: publicCatalogCache.categories,
+      services: publicCatalogCache.services,
+      cachedAt: publicCatalogCache.updatedAt,
+      stale: false,
+    });
+    return;
+  }
+
+  if (now < publicCatalogQuotaBackoffUntil && publicCatalogCache) {
+    res.json({
+      categories: publicCatalogCache.categories,
+      services: publicCatalogCache.services,
+      cachedAt: publicCatalogCache.updatedAt,
+      stale: true,
+    });
+    return;
+  }
+
+  try {
+    const [catsSnap, svcsSnap] = await Promise.all([
+      adminDb.collection('categories').where('enabled', '==', true).limit(500).get(),
+      adminDb.collection('services').where('enabled', '==', true).limit(10000).get(),
+    ]);
+
+    const categories = catsSnap.docs
+      .map((d) => {
+        const x = d.data();
+        return {
+          id: d.id,
+          name: String(x.name || ''),
+          slug: String(x.slug || d.id),
+          icon: String(x.icon || 'Layers'),
+          sortOrder: Number(x.sortOrder || 0),
+          defaultMarginPercent: Number(x.defaultMarginPercent ?? 60),
+          enabled: x.enabled !== false,
+        };
+      })
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+
+    const services = svcsSnap.docs
+      .map((d) => {
+        const x = d.data();
+        return {
+          docId: d.id,
+          displayId: Number(x.displayId || 1000),
+          category: String(x.category || 'Instagram'),
+          serviceType: String(x.serviceType || 'Default'),
+          name: String(x.name || 'Service'),
+          description: String(x.description || ''),
+          ratePer1000: Number(x.ratePer1000 || 0),
+          providerRatePer1000: Number(x.providerRatePer1000 || 0),
+          previousProviderRate: x.previousProviderRate !== undefined ? Number(x.previousProviderRate) : undefined,
+          priceChanged: Boolean(x.priceChanged),
+          lossRisk: Boolean(x.lossRisk),
+          providerUnavailable: Boolean(x.providerUnavailable),
+          autoDisabledReason: x.autoDisabledReason ? String(x.autoDisabledReason) : undefined,
+          marginPercent: Number(x.marginPercent || 0),
+          min: Number(x.min || 1),
+          max: Number(x.max || 10000),
+          avgTime: String(x.avgTime || ''),
+          refill: Boolean(x.refill),
+          dripFeed: Boolean(x.dripFeed),
+          cancel: Boolean(x.cancel),
+          enabled: x.enabled !== false,
+          isManual: Boolean(x.isManual),
+          sortOrder: Number(x.sortOrder || 0),
+          providerId: String(x.providerId || ''),
+          providerServiceId: String(x.providerServiceId || ''),
+          providerName: String(x.providerName || 'Provider'),
+        };
+      })
+      .sort((a, b) => (a.sortOrder || a.displayId) - (b.sortOrder || b.displayId));
+
+    publicCatalogCache = { categories, services, updatedAt: now };
+    publicCatalogQuotaBackoffUntil = 0;
+
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600');
+    res.json({ categories, services, cachedAt: now, stale: false });
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      publicCatalogQuotaBackoffUntil = now + QUOTA_BACKOFF_MS;
+      if (publicCatalogCache) {
+        res.json({
+          categories: publicCatalogCache.categories,
+          services: publicCatalogCache.services,
+          cachedAt: publicCatalogCache.updatedAt,
+          stale: true,
+        });
+        return;
+      }
+      res.status(429).json({
+        error: 'QUOTA_EXCEEDED',
+        message: 'Firestore daily read quota reached.',
+      });
+      return;
+    }
+    handleServerError(res, err, 'Failed to load public catalog.');
+  }
+});
+
+apiRouter.post('/admin/catalog/invalidate', requirePermission('manageServices'), (_req, res) => {
+  invalidatePublicCatalogCache();
+  res.json({ ok: true });
+});
 
 // ---------------------------------------------------------------------------
 // Auth Session, OWNER_EMAIL Bootstrap & Monitored /admin/login Attempts
@@ -581,6 +722,9 @@ apiRouter.post('/admin/team/invite', requireOwner, async (req: AuthenticatedRequ
             acceptedAt: FieldValue.serverTimestamp(),
           }),
         ]);
+        invalidateAdminStandingCache(promotedUid);
+        invalidateAdminStandingCache(targetEmail);
+        invalidateUserStandingCache(promotedUid);
       }
     } catch {
       // User hasn't signed up yet -> store pending invite
@@ -655,6 +799,8 @@ apiRouter.patch('/admin/team/:uid/permissions', requireOwner, async (req: Authen
       permissions: newPerms,
       updatedAt: FieldValue.serverTimestamp(),
     });
+    invalidateAdminStandingCache(req.params.uid);
+    if (target.email) invalidateAdminStandingCache(String(target.email));
 
     await appendAuditLog({
       actorUid: req.authUser!.uid,
@@ -724,6 +870,10 @@ apiRouter.patch('/admin/team/:uid/status', requireOwner, async (req: Authenticat
       ]);
     }
 
+    invalidateAdminStandingCache(req.params.uid);
+    invalidateUserStandingCache(req.params.uid);
+    if (target.email) invalidateAdminStandingCache(String(target.email));
+
     await appendAuditLog({
       actorUid: req.authUser!.uid,
       actorRole: 'owner',
@@ -780,6 +930,9 @@ apiRouter.delete('/admin/team/:uid', requireOwner, async (req: AuthenticatedRequ
         ? adminDb.collection('adminInvites').doc(emailToInviteId(email)).delete().catch(() => {})
         : Promise.resolve(),
     ]);
+    invalidateAdminStandingCache(req.params.uid);
+    invalidateUserStandingCache(req.params.uid);
+    if (email) invalidateAdminStandingCache(email);
 
     await appendAuditLog({
       actorUid: req.authUser!.uid,
@@ -1595,6 +1748,7 @@ apiRouter.post('/admin/categories', requirePermission('manageServices'), async (
       detail: prevSnap.exists ? `Updated category ${d.name}.` : `Created new category ${d.name}.`,
     });
 
+    invalidatePublicCatalogCache();
     res.status(prevSnap.exists ? 200 : 201).json({ ok: true, id: docId });
   } catch (err) {
     handleServerError(res, err, 'Failed to save category.');
@@ -1625,6 +1779,7 @@ apiRouter.post('/admin/categories/reorder', requirePermission('manageServices'),
       ip: getSafeClientIp(req),
       detail: `Updated storefront display order for ${parsed.data.orderedIds.length} categories.`,
     });
+    invalidatePublicCatalogCache();
     res.json({ ok: true });
   } catch (err) {
     handleServerError(res, err, 'Failed to reorder categories.');
@@ -1653,6 +1808,7 @@ apiRouter.delete('/admin/categories/:id', requirePermission('manageServices'), a
       detail: `Deleted category ${name}.`,
       severity: 'warning',
     });
+    invalidatePublicCatalogCache();
     res.json({ ok: true });
   } catch (err) {
     handleServerError(res, err, 'Failed to delete category.');
@@ -1722,6 +1878,7 @@ apiRouter.post('/admin/services/manual', requirePermission('manageServices'), as
       detail: `Created in-house manual service "${d.name}" under ${d.category}.`,
     });
 
+    invalidatePublicCatalogCache();
     res.status(201).json({ ok: true, id: docId, displayId: nextDisplayId });
   } catch (err) {
     handleServerError(res, err, 'Failed to create manual service.');
@@ -1844,6 +2001,7 @@ apiRouter.post('/admin/services/import', requirePermission('manageServices'), as
       detail: `Imported/updated ${importedCount} services into storefront catalog.`,
     });
 
+    invalidatePublicCatalogCache();
     res.json({ ok: true, importedCount });
   } catch (err) {
     handleServerError(res, err, 'Failed to import services.');
@@ -1856,6 +2014,7 @@ apiRouter.post('/admin/services/sync-prices', requirePermission('manageServices'
       actorUid: req.authUser!.uid,
       actorEmail: String(req.authUser!.email || ''),
     });
+    invalidatePublicCatalogCache();
     res.json({ ok: true, ...summary });
   } catch (err) {
     handleServerError(res, err, 'Failed to sync service prices.');
@@ -1933,6 +2092,7 @@ apiRouter.patch('/admin/services/:docId', requirePermission('manageServices'), a
       ip: getSafeClientIp(req),
       detail: `Updated fields: ${Object.keys(d).join(', ')}`,
     });
+    invalidatePublicCatalogCache();
     res.json({ ok: true });
   } catch (err) {
     handleServerError(res, err, 'Failed to update service.');
@@ -1961,6 +2121,7 @@ apiRouter.delete('/admin/services/:docId', requirePermission('manageServices'), 
       detail: `Deleted service ${req.params.docId}.`,
       severity: 'warning',
     });
+    invalidatePublicCatalogCache();
     res.json({ ok: true });
   } catch (err) {
     handleServerError(res, err, 'Failed to delete service.');
@@ -2037,6 +2198,7 @@ apiRouter.post('/admin/services/bulk', requirePermission('manageServices'), asyn
           : `Executed ${action} on ${serviceIds.length} services.`,
       severity: action === 'delete' ? 'warning' : 'info',
     });
+    invalidatePublicCatalogCache();
     res.json({ ok: true, count: serviceIds.length });
   } catch (err) {
     handleServerError(res, err, 'Bulk service action failed.');
@@ -2090,6 +2252,7 @@ apiRouter.post('/admin/services/seed', requirePermission('manageServices'), asyn
       ip: getSafeClientIp(req),
       detail: `Populated ${INITIAL_SERVICES.length} starter services.`,
     });
+    invalidatePublicCatalogCache();
     res.json({ ok: true, seeded: INITIAL_SERVICES.length });
   } catch (err) {
     handleServerError(res, err, 'Failed to seed services.');

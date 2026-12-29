@@ -489,7 +489,53 @@ function generateUserApiKey() {
   return `sp_live_${crypto.randomBytes(18).toString("hex")}`;
 }
 
+// src/utils/catalogCache.ts
+var CATALOG_CACHE_TTL_MS = 60 * 60 * 1e3;
+var QUOTA_BACKOFF_MS = 5 * 60 * 1e3;
+function isQuotaExceededError(err) {
+  if (!err) return false;
+  if (typeof err === "object") {
+    const e = err;
+    const code = String(e.code || "").toLowerCase();
+    const msg = String(e.message || "").toLowerCase();
+    const status = Number(e.status || 0);
+    if (status === 429) return true;
+    if (code.includes("resource-exhausted") || code.includes("resource_exhausted")) return true;
+    if (msg.includes("quota exceeded") || msg.includes("resource-exhausted") || msg.includes("resource_exhausted")) {
+      return true;
+    }
+    if (msg.includes("429")) return true;
+  }
+  const text = String(err).toLowerCase();
+  return text.includes("quota exceeded") || text.includes("resource-exhausted") || text.includes("resource_exhausted");
+}
+
 // server/middleware/auth.ts
+var STANDING_CACHE_TTL_MS = 10 * 60 * 1e3;
+var STANDING_STALE_MAX_MS = 60 * 60 * 1e3;
+var userStandingCache = /* @__PURE__ */ new Map();
+var adminStandingCache = /* @__PURE__ */ new Map();
+var bootstrappedOwnerUids = /* @__PURE__ */ new Set();
+function invalidateUserStandingCache(uid) {
+  if (!uid) {
+    userStandingCache.clear();
+    return;
+  }
+  userStandingCache.delete(uid);
+}
+function invalidateAdminStandingCache(uidOrEmail) {
+  if (!uidOrEmail) {
+    adminStandingCache.clear();
+    return;
+  }
+  const norm = uidOrEmail.trim().toLowerCase();
+  adminStandingCache.delete(uidOrEmail);
+  for (const [key, entry] of adminStandingCache.entries()) {
+    if (key === uidOrEmail || key.startsWith(`${uidOrEmail}:`) || entry.emailLower === norm) {
+      adminStandingCache.delete(key);
+    }
+  }
+}
 function extractBearerToken(req) {
   const header = req.headers.authorization;
   if (!header || !header.startsWith("Bearer ")) return null;
@@ -535,18 +581,48 @@ async function requireAuth(req, res, next) {
 async function requireActiveUser(req, res, next) {
   await requireAuth(req, res, async () => {
     const decoded = req.authUser;
+    if (isOwnerEmailMatch(decoded)) {
+      next();
+      return;
+    }
+    const now = Date.now();
+    const cached = userStandingCache.get(decoded.uid);
+    if (cached && now - cached.updatedAt < STANDING_CACHE_TTL_MS) {
+      if (cached.suspended) {
+        res.status(403).json({ error: "Account is suspended. Contact support." });
+        return;
+      }
+      next();
+      return;
+    }
     try {
       const userSnap = await adminDb.collection("users").doc(decoded.uid).get();
-      if (userSnap.exists && userSnap.data()?.status === "Suspended") {
+      const suspended = Boolean(userSnap.exists && userSnap.data()?.status === "Suspended");
+      userStandingCache.set(decoded.uid, { suspended, updatedAt: now });
+      if (suspended) {
         res.status(403).json({ error: "Account is suspended. Contact support." });
         return;
       }
       next();
     } catch (err) {
+      if (isQuotaExceededError(err) && cached && now - cached.updatedAt < STANDING_STALE_MAX_MS) {
+        if (cached.suspended) {
+          res.status(403).json({ error: "Account is suspended. Contact support." });
+          return;
+        }
+        next();
+        return;
+      }
       if (isIamPermissionError(err) && req.authToken) {
         try {
           const restUser = await fetchFirestoreDocViaCallerToken("users", decoded.uid, req.authToken);
-          if (restUser.ok && restUser.exists && restUser.doc?.fields?.status?.stringValue === "Suspended") {
+          const suspended = Boolean(
+            restUser.ok && restUser.exists && restUser.doc?.fields?.status?.stringValue === "Suspended"
+          );
+          if (restUser.ok) {
+            userStandingCache.set(decoded.uid, { suspended, updatedAt: now });
+          }
+          if (suspended) {
             res.status(403).json({ error: "Account is suspended. Contact support." });
             return;
           }
@@ -554,6 +630,13 @@ async function requireActiveUser(req, res, next) {
           return;
         } catch {
         }
+      }
+      if (isQuotaExceededError(err)) {
+        res.status(429).json({
+          error: "QUOTA_EXCEEDED",
+          message: "Firestore read quota exceeded. Please try again shortly."
+        });
+        return;
       }
       if (isFirestoreDatabaseNotFoundError(err)) {
         res.status(503).json({
@@ -581,39 +664,75 @@ async function requireAdmin(req, res, next) {
       return;
     }
     const normEmail = (decoded.email || "").trim().toLowerCase();
+    const sessionDuration = "7d";
+    const nowSeconds = Math.floor(Date.now() / 1e3);
+    const authTime = decoded.auth_time || decoded.iat || 0;
+    if (isSessionExpired(authTime, nowSeconds, sessionDuration)) {
+      res.status(401).json({
+        error: "ADMIN_SESSION_EXPIRED",
+        message: "Admin session expired after 7 days. Please sign in again."
+      });
+      return;
+    }
+    if (isOwnerEmailMatch(decoded)) {
+      if (!bootstrappedOwnerUids.has(decoded.uid)) {
+        bootstrappedOwnerUids.add(decoded.uid);
+        void ensureUserAndAdminBootstrap(decoded).catch(() => {
+          bootstrappedOwnerUids.delete(decoded.uid);
+        });
+      }
+      req.isAdmin = true;
+      req.adminRole = "owner";
+      req.adminPermissions = createFullOwnerPermissions();
+      next();
+      return;
+    }
+    const nowMs = Date.now();
+    const cacheKey = `${decoded.uid}:${normEmail}`;
+    const cached = adminStandingCache.get(cacheKey);
+    if (cached && nowMs - cached.updatedAt < STANDING_CACHE_TTL_MS) {
+      if (!cached.isAdmin) {
+        res.status(403).json({ error: "Administrator privileges required." });
+        return;
+      }
+      if (cached.suspended) {
+        res.status(403).json({ error: "Your administrator access has been suspended by the Owner." });
+        return;
+      }
+      req.isAdmin = true;
+      req.adminRole = cached.role;
+      req.adminPermissions = cached.permissions;
+      next();
+      return;
+    }
     try {
       const [emailAdminSnap, uidAdminSnap] = await Promise.all([
         normEmail ? adminDb.collection("admins").doc(normEmail).get() : Promise.resolve(null),
         adminDb.collection("admins").doc(decoded.uid).get()
       ]);
       const adminSnap = emailAdminSnap && emailAdminSnap.exists ? emailAdminSnap : uidAdminSnap;
-      const sessionDuration = "7d";
-      const nowSeconds = Math.floor(Date.now() / 1e3);
-      const authTime = decoded.auth_time || decoded.iat || 0;
-      if (isSessionExpired(authTime, nowSeconds, sessionDuration)) {
-        res.status(401).json({
-          error: "ADMIN_SESSION_EXPIRED",
-          message: `Admin session expired after ${sessionDuration === "7d" ? "7 days" : "12 hours"}. Please sign in again.`
-        });
-        return;
-      }
-      if (isOwnerEmailMatch(decoded)) {
-        if (!adminSnap.exists) {
-          await ensureUserAndAdminBootstrap(decoded).catch(() => {
-          });
-        }
-        req.isAdmin = true;
-        req.adminRole = "owner";
-        req.adminPermissions = createFullOwnerPermissions();
-        next();
-        return;
-      }
       if (!adminSnap.exists) {
         const boot = await ensureUserAndAdminBootstrap(decoded);
         if (!boot.isAdmin) {
+          adminStandingCache.set(cacheKey, {
+            isAdmin: false,
+            role: "user",
+            permissions: sanitizePermissionsForAdmin(null),
+            suspended: false,
+            emailLower: normEmail,
+            updatedAt: nowMs
+          });
           res.status(403).json({ error: "Administrator privileges required." });
           return;
         }
+        adminStandingCache.set(cacheKey, {
+          isAdmin: true,
+          role: boot.role,
+          permissions: boot.permissions,
+          suspended: false,
+          emailLower: normEmail,
+          updatedAt: nowMs
+        });
         req.isAdmin = true;
         req.adminRole = boot.role;
         req.adminPermissions = boot.permissions;
@@ -622,33 +741,48 @@ async function requireAdmin(req, res, next) {
       }
       const adminData = adminSnap.data();
       if (adminData.status === "Suspended") {
+        adminStandingCache.set(cacheKey, {
+          isAdmin: true,
+          role: "admin",
+          permissions: sanitizePermissionsForAdmin(null),
+          suspended: true,
+          emailLower: normEmail,
+          updatedAt: nowMs
+        });
         res.status(403).json({ error: "Your administrator access has been suspended by the Owner." });
         return;
       }
+      const resolvedPerms = adminData.permissions && typeof adminData.permissions === "object" ? sanitizePermissionsForAdmin(adminData.permissions) : createDefaultAdminPermissions();
+      adminStandingCache.set(cacheKey, {
+        isAdmin: true,
+        role: "admin",
+        permissions: resolvedPerms,
+        suspended: false,
+        emailLower: normEmail,
+        updatedAt: nowMs
+      });
       req.isAdmin = true;
       req.adminRole = "admin";
-      req.adminPermissions = adminData.permissions && typeof adminData.permissions === "object" ? sanitizePermissionsForAdmin(adminData.permissions) : createDefaultAdminPermissions();
+      req.adminPermissions = resolvedPerms;
       next();
     } catch (err) {
+      if (isQuotaExceededError(err) && cached && nowMs - cached.updatedAt < STANDING_STALE_MAX_MS) {
+        if (!cached.isAdmin) {
+          res.status(403).json({ error: "Administrator privileges required." });
+          return;
+        }
+        if (cached.suspended) {
+          res.status(403).json({ error: "Your administrator access has been suspended by the Owner." });
+          return;
+        }
+        req.isAdmin = true;
+        req.adminRole = cached.role;
+        req.adminPermissions = cached.permissions;
+        next();
+        return;
+      }
       if (isIamPermissionError(err) && req.authToken) {
         try {
-          const sessionDuration = "7d";
-          const nowSeconds = Math.floor(Date.now() / 1e3);
-          const authTime = decoded.auth_time || decoded.iat || 0;
-          if (isSessionExpired(authTime, nowSeconds, sessionDuration)) {
-            res.status(401).json({
-              error: "ADMIN_SESSION_EXPIRED",
-              message: `Admin session expired after ${sessionDuration === "7d" ? "7 days" : "12 hours"}. Please sign in again.`
-            });
-            return;
-          }
-          if (isOwnerEmailMatch(decoded)) {
-            req.isAdmin = true;
-            req.adminRole = "owner";
-            req.adminPermissions = createFullOwnerPermissions();
-            next();
-            return;
-          }
           let adminRest = normEmail ? await fetchFirestoreDocViaCallerToken("admins", normEmail, req.authToken) : { ok: true, exists: false };
           if (!adminRest.ok || !adminRest.exists || !adminRest.doc?.fields) {
             const uidRest = await fetchFirestoreDocViaCallerToken("admins", decoded.uid, req.authToken).catch(
@@ -667,6 +801,14 @@ async function requireAdmin(req, res, next) {
           }
           const fields = adminRest.doc.fields;
           if (fields.status?.stringValue === "Suspended") {
+            adminStandingCache.set(cacheKey, {
+              isAdmin: true,
+              role: "admin",
+              permissions: sanitizePermissionsForAdmin(null),
+              suspended: true,
+              emailLower: normEmail,
+              updatedAt: nowMs
+            });
             res.status(403).json({ error: "Your administrator access has been suspended by the Owner." });
             return;
           }
@@ -681,6 +823,14 @@ async function requireAdmin(req, res, next) {
           } else {
             resolvedPerms = createDefaultAdminPermissions();
           }
+          adminStandingCache.set(cacheKey, {
+            isAdmin: true,
+            role: "admin",
+            permissions: resolvedPerms,
+            suspended: false,
+            emailLower: normEmail,
+            updatedAt: nowMs
+          });
           req.isAdmin = true;
           req.adminRole = "admin";
           req.adminPermissions = resolvedPerms;
@@ -3688,17 +3838,23 @@ async function syncAllProviderCatalogsAndPrices(params) {
         }
       }
       await commitIfNeeded(true);
-    } catch {
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        throw err;
+      }
     }
   }
-  await appendAuditLog({
-    actorUid: params?.actorUid || "system",
-    actorEmail: params?.actorEmail || "system@ghourismm.com",
-    action: "Synced Catalog Prices, Times & Details",
-    target: `${checkedProviders} providers`,
-    detail: `Price changes: ${changedCount}, Loss risk: ${lossRiskCount}, Auto-adjusted: ${autoAdjustedCount}, Unavailable hidden: ${unavailableCount}.`,
-    severity: lossRiskCount > 0 || unavailableCount > 0 ? "warning" : "info"
-  });
+  const hasNotableChanges = changedCount > 0 || lossRiskCount > 0 || unavailableCount > 0;
+  if (params?.actorUid || hasNotableChanges) {
+    await appendAuditLog({
+      actorUid: params?.actorUid || "system",
+      actorEmail: params?.actorEmail || "system@ghourismm.com",
+      action: "Synced Catalog Prices, Times & Details",
+      target: `${checkedProviders} providers`,
+      detail: `Price changes: ${changedCount}, Loss risk: ${lossRiskCount}, Auto-adjusted: ${autoAdjustedCount}, Unavailable hidden: ${unavailableCount}.`,
+      severity: lossRiskCount > 0 || unavailableCount > 0 ? "warning" : "info"
+    });
+  }
   return {
     checkedProviders,
     changedCount,
@@ -4308,9 +4464,120 @@ function handleServerError(res, err, fallback) {
     });
     return;
   }
+  if (isQuotaExceededError(err)) {
+    res.status(429).json({
+      error: "QUOTA_EXCEEDED",
+      message: "Firestore read quota exceeded. Cached data will be used until quota resets."
+    });
+    return;
+  }
   const msg = err instanceof Error ? err.message : fallback;
   res.status(400).json({ error: msg });
 }
+var publicCatalogCache = null;
+var publicCatalogQuotaBackoffUntil = 0;
+function invalidatePublicCatalogCache() {
+  publicCatalogCache = null;
+  publicCatalogQuotaBackoffUntil = 0;
+}
+apiRouter.get("/catalog/public", async (_req, res) => {
+  const now = Date.now();
+  if (publicCatalogCache && now - publicCatalogCache.updatedAt < CATALOG_CACHE_TTL_MS) {
+    res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=3600");
+    res.json({
+      categories: publicCatalogCache.categories,
+      services: publicCatalogCache.services,
+      cachedAt: publicCatalogCache.updatedAt,
+      stale: false
+    });
+    return;
+  }
+  if (now < publicCatalogQuotaBackoffUntil && publicCatalogCache) {
+    res.json({
+      categories: publicCatalogCache.categories,
+      services: publicCatalogCache.services,
+      cachedAt: publicCatalogCache.updatedAt,
+      stale: true
+    });
+    return;
+  }
+  try {
+    const [catsSnap, svcsSnap] = await Promise.all([
+      adminDb.collection("categories").where("enabled", "==", true).limit(500).get(),
+      adminDb.collection("services").where("enabled", "==", true).limit(1e4).get()
+    ]);
+    const categories = catsSnap.docs.map((d) => {
+      const x = d.data();
+      return {
+        id: d.id,
+        name: String(x.name || ""),
+        slug: String(x.slug || d.id),
+        icon: String(x.icon || "Layers"),
+        sortOrder: Number(x.sortOrder || 0),
+        defaultMarginPercent: Number(x.defaultMarginPercent ?? 60),
+        enabled: x.enabled !== false
+      };
+    }).sort((a, b) => a.sortOrder - b.sortOrder);
+    const services = svcsSnap.docs.map((d) => {
+      const x = d.data();
+      return {
+        docId: d.id,
+        displayId: Number(x.displayId || 1e3),
+        category: String(x.category || "Instagram"),
+        serviceType: String(x.serviceType || "Default"),
+        name: String(x.name || "Service"),
+        description: String(x.description || ""),
+        ratePer1000: Number(x.ratePer1000 || 0),
+        providerRatePer1000: Number(x.providerRatePer1000 || 0),
+        previousProviderRate: x.previousProviderRate !== void 0 ? Number(x.previousProviderRate) : void 0,
+        priceChanged: Boolean(x.priceChanged),
+        lossRisk: Boolean(x.lossRisk),
+        providerUnavailable: Boolean(x.providerUnavailable),
+        autoDisabledReason: x.autoDisabledReason ? String(x.autoDisabledReason) : void 0,
+        marginPercent: Number(x.marginPercent || 0),
+        min: Number(x.min || 1),
+        max: Number(x.max || 1e4),
+        avgTime: String(x.avgTime || ""),
+        refill: Boolean(x.refill),
+        dripFeed: Boolean(x.dripFeed),
+        cancel: Boolean(x.cancel),
+        enabled: x.enabled !== false,
+        isManual: Boolean(x.isManual),
+        sortOrder: Number(x.sortOrder || 0),
+        providerId: String(x.providerId || ""),
+        providerServiceId: String(x.providerServiceId || ""),
+        providerName: String(x.providerName || "Provider")
+      };
+    }).sort((a, b) => (a.sortOrder || a.displayId) - (b.sortOrder || b.displayId));
+    publicCatalogCache = { categories, services, updatedAt: now };
+    publicCatalogQuotaBackoffUntil = 0;
+    res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=3600");
+    res.json({ categories, services, cachedAt: now, stale: false });
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      publicCatalogQuotaBackoffUntil = now + QUOTA_BACKOFF_MS;
+      if (publicCatalogCache) {
+        res.json({
+          categories: publicCatalogCache.categories,
+          services: publicCatalogCache.services,
+          cachedAt: publicCatalogCache.updatedAt,
+          stale: true
+        });
+        return;
+      }
+      res.status(429).json({
+        error: "QUOTA_EXCEEDED",
+        message: "Firestore daily read quota reached."
+      });
+      return;
+    }
+    handleServerError(res, err, "Failed to load public catalog.");
+  }
+});
+apiRouter.post("/admin/catalog/invalidate", requirePermission("manageServices"), (_req, res) => {
+  invalidatePublicCatalogCache();
+  res.json({ ok: true });
+});
 apiRouter.post("/auth/session", requireAuth, async (req, res) => {
   try {
     const decoded = req.authUser;
@@ -4707,6 +4974,9 @@ apiRouter.post("/admin/team/invite", requireOwner, async (req, res) => {
             acceptedAt: FieldValue.serverTimestamp()
           })
         ]);
+        invalidateAdminStandingCache(promotedUid);
+        invalidateAdminStandingCache(targetEmail);
+        invalidateUserStandingCache(promotedUid);
       }
     } catch {
     }
@@ -4773,6 +5043,8 @@ apiRouter.patch("/admin/team/:uid/permissions", requireOwner, async (req, res) =
       permissions: newPerms,
       updatedAt: FieldValue.serverTimestamp()
     });
+    invalidateAdminStandingCache(req.params.uid);
+    if (target.email) invalidateAdminStandingCache(String(target.email));
     await appendAuditLog({
       actorUid: req.authUser.uid,
       actorRole: "owner",
@@ -4840,6 +5112,9 @@ apiRouter.patch("/admin/team/:uid/status", requireOwner, async (req, res) => {
         )
       ]);
     }
+    invalidateAdminStandingCache(req.params.uid);
+    invalidateUserStandingCache(req.params.uid);
+    if (target.email) invalidateAdminStandingCache(String(target.email));
     await appendAuditLog({
       actorUid: req.authUser.uid,
       actorRole: "owner",
@@ -4892,6 +5167,9 @@ apiRouter.delete("/admin/team/:uid", requireOwner, async (req, res) => {
       email ? adminDb.collection("adminInvites").doc(emailToInviteId(email)).delete().catch(() => {
       }) : Promise.resolve()
     ]);
+    invalidateAdminStandingCache(req.params.uid);
+    invalidateUserStandingCache(req.params.uid);
+    if (email) invalidateAdminStandingCache(email);
     await appendAuditLog({
       actorUid: req.authUser.uid,
       actorRole: "owner",
@@ -5627,6 +5905,7 @@ apiRouter.post("/admin/categories", requirePermission("manageServices"), async (
       ip: getSafeClientIp(req),
       detail: prevSnap.exists ? `Updated category ${d.name}.` : `Created new category ${d.name}.`
     });
+    invalidatePublicCatalogCache();
     res.status(prevSnap.exists ? 200 : 201).json({ ok: true, id: docId });
   } catch (err) {
     handleServerError(res, err, "Failed to save category.");
@@ -5656,6 +5935,7 @@ apiRouter.post("/admin/categories/reorder", requirePermission("manageServices"),
       ip: getSafeClientIp(req),
       detail: `Updated storefront display order for ${parsed.data.orderedIds.length} categories.`
     });
+    invalidatePublicCatalogCache();
     res.json({ ok: true });
   } catch (err) {
     handleServerError(res, err, "Failed to reorder categories.");
@@ -5683,6 +5963,7 @@ apiRouter.delete("/admin/categories/:id", requirePermission("manageServices"), a
       detail: `Deleted category ${name}.`,
       severity: "warning"
     });
+    invalidatePublicCatalogCache();
     res.json({ ok: true });
   } catch (err) {
     handleServerError(res, err, "Failed to delete category.");
@@ -5746,6 +6027,7 @@ apiRouter.post("/admin/services/manual", requirePermission("manageServices"), as
       ip: getSafeClientIp(req),
       detail: `Created in-house manual service "${d.name}" under ${d.category}.`
     });
+    invalidatePublicCatalogCache();
     res.status(201).json({ ok: true, id: docId, displayId: nextDisplayId });
   } catch (err) {
     handleServerError(res, err, "Failed to create manual service.");
@@ -5844,6 +6126,7 @@ apiRouter.post("/admin/services/import", requirePermission("manageServices"), as
       ip: getSafeClientIp(req),
       detail: `Imported/updated ${importedCount} services into storefront catalog.`
     });
+    invalidatePublicCatalogCache();
     res.json({ ok: true, importedCount });
   } catch (err) {
     handleServerError(res, err, "Failed to import services.");
@@ -5855,6 +6138,7 @@ apiRouter.post("/admin/services/sync-prices", requirePermission("manageServices"
       actorUid: req.authUser.uid,
       actorEmail: String(req.authUser.email || "")
     });
+    invalidatePublicCatalogCache();
     res.json({ ok: true, ...summary });
   } catch (err) {
     handleServerError(res, err, "Failed to sync service prices.");
@@ -5924,6 +6208,7 @@ apiRouter.patch("/admin/services/:docId", requirePermission("manageServices"), a
       ip: getSafeClientIp(req),
       detail: `Updated fields: ${Object.keys(d).join(", ")}`
     });
+    invalidatePublicCatalogCache();
     res.json({ ok: true });
   } catch (err) {
     handleServerError(res, err, "Failed to update service.");
@@ -5951,6 +6236,7 @@ apiRouter.delete("/admin/services/:docId", requirePermission("manageServices"), 
       detail: `Deleted service ${req.params.docId}.`,
       severity: "warning"
     });
+    invalidatePublicCatalogCache();
     res.json({ ok: true });
   } catch (err) {
     handleServerError(res, err, "Failed to delete service.");
@@ -6020,6 +6306,7 @@ apiRouter.post("/admin/services/bulk", requirePermission("manageServices"), asyn
       detail: action === "margin" ? `Applied ${marginPercent}% margin to ${serviceIds.length} services.` : `Executed ${action} on ${serviceIds.length} services.`,
       severity: action === "delete" ? "warning" : "info"
     });
+    invalidatePublicCatalogCache();
     res.json({ ok: true, count: serviceIds.length });
   } catch (err) {
     handleServerError(res, err, "Bulk service action failed.");
@@ -6072,6 +6359,7 @@ apiRouter.post("/admin/services/seed", requirePermission("manageServices"), asyn
       ip: getSafeClientIp(req),
       detail: `Populated ${INITIAL_SERVICES.length} starter services.`
     });
+    invalidatePublicCatalogCache();
     res.json({ ok: true, seeded: INITIAL_SERVICES.length });
   } catch (err) {
     handleServerError(res, err, "Failed to seed services.");
@@ -7104,6 +7392,9 @@ async function startServer() {
     });
   }
   let loggedMissingDbNotice = false;
+  let quotaBackoffUntil = 0;
+  let loggedQuotaNoticeUntil = 0;
+  const QUOTA_PAUSE_MS = 60 * 60 * 1e3;
   const handleSchedulerError = (label, err) => {
     if (isIamPermissionError(err)) return;
     if (isFirestoreDatabaseNotFoundError(err)) {
@@ -7115,25 +7406,35 @@ async function startServer() {
       }
       return;
     }
+    if (isQuotaExceededError(err)) {
+      const now = Date.now();
+      quotaBackoffUntil = now + QUOTA_PAUSE_MS;
+      if (now >= loggedQuotaNoticeUntil) {
+        loggedQuotaNoticeUntil = quotaBackoffUntil;
+        console.log(
+          `[scheduler] Firestore daily quota reached; pausing background sync for 60 minutes.`
+        );
+      }
+      return;
+    }
     console.warn(`[scheduler] ${label} error:`, err instanceof Error ? err.message : err);
   };
-  const SYNC_INTERVAL_MS = 2 * 60 * 1e3;
+  const SYNC_INTERVAL_MS = 5 * 60 * 1e3;
   setInterval(() => {
+    if (Date.now() < quotaBackoffUntil) return;
     syncOrdersWithProviders().catch((err) => {
       handleSchedulerError("Order sync cycle", err);
     });
-  }, SYNC_INTERVAL_MS);
-  const CATALOG_SYNC_INTERVAL_MS = 30 * 60 * 1e3;
-  setTimeout(() => {
-    syncAllProviderCatalogsAndPrices().catch((err) => {
-      handleSchedulerError("Initial catalog sync", err);
-    });
-  }, 15e3).unref();
-  setInterval(() => {
-    syncAllProviderCatalogsAndPrices().catch((err) => {
-      handleSchedulerError("Periodic catalog sync", err);
-    });
-  }, CATALOG_SYNC_INTERVAL_MS);
+  }, SYNC_INTERVAL_MS).unref();
+  const CATALOG_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1e3;
+  if (process.env.ENABLE_AUTO_CATALOG_SYNC !== "false") {
+    setInterval(() => {
+      if (Date.now() < quotaBackoffUntil) return;
+      syncAllProviderCatalogsAndPrices().catch((err) => {
+        handleSchedulerError("Periodic catalog sync", err);
+      });
+    }, CATALOG_SYNC_INTERVAL_MS).unref();
+  }
 }
 startServer().catch((err) => {
   console.error("[server] Fatal startup error:", err);

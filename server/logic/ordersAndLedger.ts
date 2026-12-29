@@ -21,6 +21,7 @@ import {
   redactApiKeyFromText,
 } from '../../src/utils/autoPurchase.ts';
 import { formatAvgTimeWithUnit } from '../../src/utils/providerParser.ts';
+import { isQuotaExceededError } from '../../src/utils/catalogCache.ts';
 import type { OrderStatus, ServiceType } from '../../src/types/smm.ts';
 
 import {
@@ -1331,19 +1332,25 @@ export async function syncAllProviderCatalogsAndPrices(params?: {
       }
 
       await commitIfNeeded(true);
-    } catch {
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        throw err;
+      }
       // Continue syncing remaining providers
     }
   }
 
-  await appendAuditLog({
-    actorUid: params?.actorUid || 'system',
-    actorEmail: params?.actorEmail || 'system@ghourismm.com',
-    action: 'Synced Catalog Prices, Times & Details',
-    target: `${checkedProviders} providers`,
-    detail: `Price changes: ${changedCount}, Loss risk: ${lossRiskCount}, Auto-adjusted: ${autoAdjustedCount}, Unavailable hidden: ${unavailableCount}.`,
-    severity: lossRiskCount > 0 || unavailableCount > 0 ? 'warning' : 'info',
-  });
+  const hasNotableChanges = changedCount > 0 || lossRiskCount > 0 || unavailableCount > 0;
+  if (params?.actorUid || hasNotableChanges) {
+    await appendAuditLog({
+      actorUid: params?.actorUid || 'system',
+      actorEmail: params?.actorEmail || 'system@ghourismm.com',
+      action: 'Synced Catalog Prices, Times & Details',
+      target: `${checkedProviders} providers`,
+      detail: `Price changes: ${changedCount}, Loss risk: ${lossRiskCount}, Auto-adjusted: ${autoAdjustedCount}, Unavailable hidden: ${unavailableCount}.`,
+      severity: lossRiskCount > 0 || unavailableCount > 0 ? 'warning' : 'info',
+    });
+  }
 
   return {
     checkedProviders,

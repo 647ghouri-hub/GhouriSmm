@@ -15,6 +15,7 @@ import {
   isIamPermissionError,
 } from './server/firebaseAdmin.ts';
 import { shouldServeSpaFallback } from './server/routing.ts';
+import { isQuotaExceededError } from './src/utils/catalogCache.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isDevServer = process.env.VITE_DEV_SERVER === 'true';
@@ -249,6 +250,10 @@ async function startServer() {
   }
 
   let loggedMissingDbNotice = false;
+  let quotaBackoffUntil = 0;
+  let loggedQuotaNoticeUntil = 0;
+  const QUOTA_PAUSE_MS = 60 * 60 * 1000;
+
   const handleSchedulerError = (label: string, err: unknown) => {
     if (isIamPermissionError(err)) return;
     if (isFirestoreDatabaseNotFoundError(err)) {
@@ -260,29 +265,39 @@ async function startServer() {
       }
       return;
     }
+    if (isQuotaExceededError(err)) {
+      const now = Date.now();
+      quotaBackoffUntil = now + QUOTA_PAUSE_MS;
+      if (now >= loggedQuotaNoticeUntil) {
+        loggedQuotaNoticeUntil = quotaBackoffUntil;
+        console.log(
+          `[scheduler] Firestore daily quota reached; pausing background sync for 60 minutes.`
+        );
+      }
+      return;
+    }
     console.warn(`[scheduler] ${label} error:`, err instanceof Error ? err.message : err);
   };
 
-  // Scheduled order status & auto-refund sync every 2 minutes
-  const SYNC_INTERVAL_MS = 2 * 60 * 1000;
+  // Scheduled order status & auto-refund sync every 5 minutes (skips while paused for quota)
+  const SYNC_INTERVAL_MS = 5 * 60 * 1000;
   setInterval(() => {
+    if (Date.now() < quotaBackoffUntil) return;
     syncOrdersWithProviders().catch((err) => {
       handleSchedulerError('Order sync cycle', err);
     });
-  }, SYNC_INTERVAL_MS);
+  }, SYNC_INTERVAL_MS).unref();
 
-  // Automatic catalog sync (prices, average times, and service details/refill policies)
-  const CATALOG_SYNC_INTERVAL_MS = 30 * 60 * 1000;
-  setTimeout(() => {
-    syncAllProviderCatalogsAndPrices().catch((err) => {
-      handleSchedulerError('Initial catalog sync', err);
-    });
-  }, 15_000).unref();
-  setInterval(() => {
-    syncAllProviderCatalogsAndPrices().catch((err) => {
-      handleSchedulerError('Periodic catalog sync', err);
-    });
-  }, CATALOG_SYNC_INTERVAL_MS);
+  // Periodic catalog sync every 6 hours (no automatic boot-time full-catalog read)
+  const CATALOG_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
+  if (process.env.ENABLE_AUTO_CATALOG_SYNC !== 'false') {
+    setInterval(() => {
+      if (Date.now() < quotaBackoffUntil) return;
+      syncAllProviderCatalogsAndPrices().catch((err) => {
+        handleSchedulerError('Periodic catalog sync', err);
+      });
+    }, CATALOG_SYNC_INTERVAL_MS).unref();
+  }
 }
 
 startServer().catch((err) => {

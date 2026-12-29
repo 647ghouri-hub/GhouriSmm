@@ -31,6 +31,73 @@ import {
   sanitizePermissionsForAdmin,
   type RoleSource,
 } from '../utils/rbac';
+import {
+  ADMIN_ROLE_SESSION_KEY_PREFIX,
+  CATALOG_CACHE_TTL_MS,
+  isCacheFresh,
+  isQuotaExceededError,
+} from '../utils/catalogCache';
+
+interface CachedAdminRoleEntry {
+  adminDocExists: boolean;
+  adminStatus: string | null;
+  adminDocPerms: Partial<Record<string, unknown>> | null;
+  updatedAt: number;
+}
+
+const FIRESTORE_OK_SESSION_KEY = 'ghourismm_firestore_ok_v1';
+
+function readAdminRoleSessionCache(emailLower: string): CachedAdminRoleEntry | null {
+  if (!emailLower || typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${ADMIN_ROLE_SESSION_KEY_PREFIX}${emailLower}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedAdminRoleEntry>;
+    if (typeof parsed?.adminDocExists !== 'boolean' || !Number.isFinite(parsed?.updatedAt)) {
+      return null;
+    }
+    return {
+      adminDocExists: parsed.adminDocExists,
+      adminStatus: typeof parsed.adminStatus === 'string' ? parsed.adminStatus : null,
+      adminDocPerms: (parsed.adminDocPerms as Partial<Record<string, unknown>>) || null,
+      updatedAt: Number(parsed.updatedAt),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeAdminRoleSessionCache(emailLower: string, entry: Omit<CachedAdminRoleEntry, 'updatedAt'>): void {
+  if (!emailLower || typeof window === 'undefined') return;
+  try {
+    const payload: CachedAdminRoleEntry = { ...entry, updatedAt: Date.now() };
+    window.sessionStorage.setItem(`${ADMIN_ROLE_SESSION_KEY_PREFIX}${emailLower}`, JSON.stringify(payload));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearAdminRoleSessionCache(emailLower?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (emailLower) {
+      window.sessionStorage.removeItem(`${ADMIN_ROLE_SESSION_KEY_PREFIX}${emailLower}`);
+      return;
+    }
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.sessionStorage.length; i += 1) {
+      const k = window.sessionStorage.key(i);
+      if (k && k.startsWith(ADMIN_ROLE_SESSION_KEY_PREFIX)) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      window.sessionStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export type FirestoreConnectionStatus = 'checking' | 'OK' | 'ERROR';
 
@@ -86,11 +153,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [userDocSyncError, setUserDocSyncError] = useState<string | null>(null);
   const [lastAuthAtMs, setLastAuthAtMs] = useState<number>(0);
 
-  const runLiveFirestoreCheck = useCallback(async (): Promise<{ ok: boolean; error: string | null }> => {
+  const runLiveFirestoreCheck = useCallback(async (force = false): Promise<{ ok: boolean; error: string | null }> => {
+    if (!force && typeof window !== 'undefined') {
+      try {
+        const cachedOk = Number(window.sessionStorage.getItem(FIRESTORE_OK_SESSION_KEY) || 0);
+        if (cachedOk > 0 && Date.now() - cachedOk < CATALOG_CACHE_TTL_MS) {
+          setFirestoreStatus('OK');
+          setFirestoreError(null);
+          return { ok: true, error: null };
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
     try {
       await getDocFromServer(doc(db, 'test', 'connection'));
       setFirestoreStatus('OK');
       setFirestoreError(null);
+      if (typeof window !== 'undefined') {
+        try {
+          window.sessionStorage.setItem(FIRESTORE_OK_SESSION_KEY, String(Date.now()));
+        } catch {
+          // Ignore storage errors
+        }
+      }
       return { ok: true, error: null };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -101,8 +187,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const syncRoleAndUserDocument = useCallback(
-    async (firebaseUser: User | null) => {
-      void runLiveFirestoreCheck();
+    async (firebaseUser: User | null, options?: { force?: boolean }) => {
+      const force = Boolean(options?.force);
+      void runLiveFirestoreCheck(force);
 
       if (!firebaseUser) {
         setUser(null);
@@ -123,19 +210,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       let adminDocPerms: Partial<Record<string, unknown>> | null = null;
 
       if (emailLower && emailLower !== DEFAULT_OWNER_EMAIL) {
-        try {
-          const adminSnap = await getDoc(doc(db, 'admins', emailLower));
-          if (adminSnap.exists()) {
-            adminDocExists = true;
-            const d = adminSnap.data();
-            adminStatus = d?.status ? String(d.status) : 'Active';
-            adminDocPerms = (d?.permissions as Partial<Record<string, unknown>>) || null;
+        const cachedRole = readAdminRoleSessionCache(emailLower);
+        if (!force && cachedRole && isCacheFresh(cachedRole, CATALOG_CACHE_TTL_MS)) {
+          adminDocExists = cachedRole.adminDocExists;
+          adminStatus = cachedRole.adminStatus;
+          adminDocPerms = cachedRole.adminDocPerms;
+        } else {
+          try {
+            const adminSnap = await getDoc(doc(db, 'admins', emailLower));
+            if (adminSnap.exists()) {
+              adminDocExists = true;
+              const d = adminSnap.data();
+              adminStatus = d?.status ? String(d.status) : 'Active';
+              adminDocPerms = (d?.permissions as Partial<Record<string, unknown>>) || null;
+            }
+            writeAdminRoleSessionCache(emailLower, {
+              adminDocExists,
+              adminStatus,
+              adminDocPerms,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            console.warn('[AuthContext] admins lookup warning:', msg);
+            if (cachedRole && isQuotaExceededError(err)) {
+              adminDocExists = cachedRole.adminDocExists;
+              adminStatus = cachedRole.adminStatus;
+              adminDocPerms = cachedRole.adminDocPerms;
+            } else {
+              setFirestoreStatus('ERROR');
+              setFirestoreError(msg);
+            }
           }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          console.warn('[AuthContext] admins lookup warning:', msg);
-          setFirestoreStatus('ERROR');
-          setFirestoreError(msg);
         }
       }
 
@@ -248,7 +353,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [syncRoleAndUserDocument]);
 
   const refreshRoleAndConnection = useCallback(async () => {
-    await syncRoleAndUserDocument(auth.currentUser);
+    await syncRoleAndUserDocument(auth.currentUser, { force: true });
   }, [syncRoleAndUserDocument]);
 
   const signInWithGoogle = useCallback(async () => {
@@ -326,6 +431,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    const prevEmail = normalizeEmail(auth.currentUser?.email);
+    clearAdminRoleSessionCache(prevEmail || undefined);
     await signOut(auth);
     setUser(null);
     setRole('user');

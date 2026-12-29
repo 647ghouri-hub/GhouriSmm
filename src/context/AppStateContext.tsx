@@ -47,6 +47,19 @@ import {
 import { computeResellerPrice, detectPriceChange, roundCurrency, safeSliceText } from '../utils/smm';
 import { isServiceLossRisk, mapUpstreamOrderStatus } from '../utils/autoPurchase';
 import { formatAvgTimeWithUnit } from '../utils/providerParser';
+import {
+  CATALOG_CACHE_TTL_MS,
+  CATEGORIES_CACHE_KEY_ADMIN,
+  CATEGORIES_CACHE_KEY_PUBLIC,
+  QUOTA_BACKOFF_MS,
+  SERVICES_CACHE_KEY_ADMIN,
+  SERVICES_CACHE_KEY_PUBLIC,
+  clearCatalogCache,
+  isCacheFresh,
+  isQuotaExceededError,
+  readCatalogCache,
+  writeCatalogCache,
+} from '../utils/catalogCache';
 import type {
   AdminInviteRecord,
   AdminMemberRecord,
@@ -269,6 +282,9 @@ interface AppStateContextValue {
   emailTemplates: EmailTemplatesConfig;
   categories: ServiceCategory[];
   services: SmmService[];
+  catalogRefreshing: boolean;
+  catalogLastUpdatedAt: number | null;
+  refreshCatalog: (options?: { force?: boolean; silent?: boolean }) => Promise<void>;
   orders: SmmOrder[];
   transactions: Transaction[];
   tickets: SupportTicket[];
@@ -532,8 +548,19 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [cmsRevisions, setCmsRevisions] = useState<CmsRevision[]>([]);
   const [legalPages, setLegalPages] = useState<LegalPagesConfig>(DEFAULT_LEGAL_PAGES);
   const [emailTemplates, setEmailTemplates] = useState<EmailTemplatesConfig>(DEFAULT_EMAIL_TEMPLATES);
-  const [categories, setCategories] = useState<ServiceCategory[]>(DEFAULT_CATEGORIES);
-  const [services, setServices] = useState<SmmService[]>(INITIAL_SERVICES);
+  const [categories, setCategories] = useState<ServiceCategory[]>(() => {
+    const cached = readCatalogCache<ServiceCategory>(CATEGORIES_CACHE_KEY_PUBLIC);
+    return cached && cached.items.length > 0 ? cached.items : DEFAULT_CATEGORIES;
+  });
+  const [services, setServices] = useState<SmmService[]>(() => {
+    const cached = readCatalogCache<SmmService>(SERVICES_CACHE_KEY_PUBLIC);
+    return cached && cached.items.length > 0 ? cached.items : INITIAL_SERVICES;
+  });
+  const [catalogRefreshing, setCatalogRefreshing] = useState(false);
+  const [catalogLastUpdatedAt, setCatalogLastUpdatedAt] = useState<number | null>(() => {
+    const cached = readCatalogCache<SmmService>(SERVICES_CACHE_KEY_PUBLIC);
+    return cached?.updatedAt ?? null;
+  });
   const [orders, setOrders] = useState<SmmOrder[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
@@ -551,6 +578,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const encryptedKeysRef = useRef<Map<string, string>>(new Map());
   const prevOrderStatusRef = useRef<Map<number, OrderStatus> | null>(null);
   const prevProofStatusRef = useRef<Map<string, PaymentProof['status']> | null>(null);
+  const catalogFetchInFlightRef = useRef(false);
+  const catalogQuotaBackoffUntilRef = useRef(0);
 
   const clearPrivateSubs = useCallback(() => {
     for (const u of unsubsRef.current) {
@@ -831,68 +860,197 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Public categories listener (all for admin, enabled for public)
-  useEffect(() => {
-    const q = isAdmin
-      ? query(collection(db, 'categories'), limit(500))
-      : query(collection(db, 'categories'), where('enabled', '==', true), limit(500));
-
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        if (snap.empty) {
-          setCategories(isAdmin ? [] : DEFAULT_CATEGORIES);
-          return;
-        }
-        const loaded: ServiceCategory[] = snap.docs
-          .map((d) => {
-            const x = d.data();
-            return {
-              id: d.id,
-              name: String(x.name || ''),
-              slug: String(x.slug || d.id),
-              icon: String(x.icon || 'Layers'),
-              sortOrder: Number(x.sortOrder || 0),
-              defaultMarginPercent: Number(x.defaultMarginPercent ?? 60),
-              enabled: x.enabled !== false,
-            };
-          })
-          .sort((a, b) => a.sortOrder - b.sortOrder);
-        setCategories(loaded);
-      },
-      () => {}
-    );
-    return () => unsub();
-  }, [isAdmin]);
-
-  // Public services subscription (replaced with full admin subscription when isAdmin)
-  useEffect(() => {
-    const q = isAdmin
-      ? query(collection(db, 'services'), limit(10000))
-      : query(collection(db, 'services'), where('enabled', '==', true), limit(10000));
-
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        if (snap.empty) {
-          if (isAdmin) {
-            setServices([]);
-          } else {
-            setServices(INITIAL_SERVICES);
-          }
-          return;
-        }
-        const loaded = snap.docs
-          .map((d) => mapServiceDoc(d.id, d.data() as Record<string, unknown>))
-          .sort((a, b) => (a.sortOrder ?? a.id) - (b.sortOrder ?? b.id));
-        setServices(loaded);
-      },
-      () => {
-        // Keep fallback catalog visible if network/rules block unauth query
+  const persistCatalogCaches = useCallback(
+    (nextCategories: ServiceCategory[], nextServices: SmmService[], adminScope: boolean) => {
+      const now = Date.now();
+      if (adminScope) {
+        writeCatalogCache(CATEGORIES_CACHE_KEY_ADMIN, nextCategories, now);
+        writeCatalogCache(SERVICES_CACHE_KEY_ADMIN, nextServices, now);
+        writeCatalogCache(
+          CATEGORIES_CACHE_KEY_PUBLIC,
+          nextCategories.filter((c) => c.enabled !== false),
+          now
+        );
+        writeCatalogCache(
+          SERVICES_CACHE_KEY_PUBLIC,
+          nextServices.filter((s) => s.enabled !== false),
+          now
+        );
+      } else {
+        writeCatalogCache(CATEGORIES_CACHE_KEY_PUBLIC, nextCategories, now);
+        writeCatalogCache(SERVICES_CACHE_KEY_PUBLIC, nextServices, now);
       }
-    );
-    return () => unsub();
-  }, [isAdmin]);
+      setCatalogLastUpdatedAt(now);
+    },
+    []
+  );
+
+  const notifyServerCatalogInvalidated = useCallback(async () => {
+    if (!auth.currentUser) return;
+    try {
+      const token = await auth.currentUser.getIdToken();
+      await fetch('/api/admin/catalog/invalidate', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+    } catch {
+      // Non-fatal: dev sandbox may run without server IAM
+    }
+  }, []);
+
+  // 60-minute cached catalog loader (uses shared /api/catalog/public for visitors, one-time getDocs for admins/fallback)
+  const refreshCatalog = useCallback(
+    async (options?: { force?: boolean; silent?: boolean }) => {
+      const force = Boolean(options?.force);
+      const silent = Boolean(options?.silent);
+      const catsKey = isAdmin ? CATEGORIES_CACHE_KEY_ADMIN : CATEGORIES_CACHE_KEY_PUBLIC;
+      const svcsKey = isAdmin ? SERVICES_CACHE_KEY_ADMIN : SERVICES_CACHE_KEY_PUBLIC;
+
+      const cachedCats = readCatalogCache<ServiceCategory>(catsKey);
+      const cachedSvcs = readCatalogCache<SmmService>(svcsKey);
+
+      if (cachedCats && cachedCats.items.length > 0) {
+        setCategories(cachedCats.items);
+      }
+      if (cachedSvcs && cachedSvcs.items.length > 0) {
+        setServices(cachedSvcs.items);
+        setCatalogLastUpdatedAt(cachedSvcs.updatedAt);
+      }
+
+      if (!force && isCacheFresh(cachedSvcs, CATALOG_CACHE_TTL_MS) && isCacheFresh(cachedCats, CATALOG_CACHE_TTL_MS)) {
+        return;
+      }
+
+      if (!force && Date.now() < catalogQuotaBackoffUntilRef.current) {
+        return;
+      }
+
+      if (catalogFetchInFlightRef.current) return;
+      catalogFetchInFlightRef.current = true;
+      setCatalogRefreshing(true);
+
+      try {
+        if (!isAdmin) {
+          let publicLoaded = false;
+          try {
+            const resp = await fetch('/api/catalog/public', {
+              headers: { Accept: 'application/json' },
+            });
+            if (resp.ok) {
+              const payload = (await resp.json()) as {
+                categories?: ServiceCategory[];
+                services?: Array<Record<string, unknown>>;
+                cachedAt?: number;
+                stale?: boolean;
+              };
+              const loadedCats = Array.isArray(payload.categories)
+                ? [...payload.categories].sort((a, b) => a.sortOrder - b.sortOrder)
+                : [];
+              const loadedSvcs = Array.isArray(payload.services)
+                ? payload.services
+                    .map((item) => mapServiceDoc(String(item.docId || item.id || ''), item))
+                    .sort((a, b) => (a.sortOrder ?? a.id) - (b.sortOrder ?? b.id))
+                : [];
+              const finalCats = loadedCats.length > 0 ? loadedCats : DEFAULT_CATEGORIES;
+              const finalSvcs = loadedSvcs.length > 0 ? loadedSvcs : INITIAL_SERVICES;
+              const stampedAt = Number(payload.cachedAt) || Date.now();
+              setCategories(finalCats);
+              setServices(finalSvcs);
+              setCatalogLastUpdatedAt(stampedAt);
+              writeCatalogCache(CATEGORIES_CACHE_KEY_PUBLIC, finalCats, stampedAt);
+              writeCatalogCache(SERVICES_CACHE_KEY_PUBLIC, finalSvcs, stampedAt);
+              if (payload.stale) {
+                catalogQuotaBackoffUntilRef.current = Date.now() + QUOTA_BACKOFF_MS;
+              } else {
+                catalogQuotaBackoffUntilRef.current = 0;
+              }
+              publicLoaded = true;
+            } else if (resp.status === 429) {
+              catalogQuotaBackoffUntilRef.current = Date.now() + QUOTA_BACKOFF_MS;
+              if (!silent) {
+                showToast(
+                  'warning',
+                  'Catalog cache active',
+                  'Live refresh is temporarily paused due to database quota. Showing cached services.'
+                );
+              }
+              return;
+            }
+          } catch {
+            // Fall through to client Firestore getDocs fallback
+          }
+          if (publicLoaded) return;
+        }
+
+        const catsQuery = isAdmin
+          ? query(collection(db, 'categories'), limit(500))
+          : query(collection(db, 'categories'), where('enabled', '==', true), limit(500));
+        const svcsQuery = isAdmin
+          ? query(collection(db, 'services'), limit(10000))
+          : query(collection(db, 'services'), where('enabled', '==', true), limit(10000));
+
+        const [catsSnap, svcsSnap] = await Promise.all([getDocs(catsQuery), getDocs(svcsQuery)]);
+
+        const loadedCats: ServiceCategory[] = catsSnap.empty
+          ? isAdmin
+            ? []
+            : DEFAULT_CATEGORIES
+          : catsSnap.docs
+              .map((d) => {
+                const x = d.data();
+                return {
+                  id: d.id,
+                  name: String(x.name || ''),
+                  slug: String(x.slug || d.id),
+                  icon: String(x.icon || 'Layers'),
+                  sortOrder: Number(x.sortOrder || 0),
+                  defaultMarginPercent: Number(x.defaultMarginPercent ?? 60),
+                  enabled: x.enabled !== false,
+                };
+              })
+              .sort((a, b) => a.sortOrder - b.sortOrder);
+
+        const loadedSvcs: SmmService[] = svcsSnap.empty
+          ? isAdmin
+            ? []
+            : INITIAL_SERVICES
+          : svcsSnap.docs
+              .map((d) => mapServiceDoc(d.id, d.data() as Record<string, unknown>))
+              .sort((a, b) => (a.sortOrder ?? a.id) - (b.sortOrder ?? b.id));
+
+        catalogQuotaBackoffUntilRef.current = 0;
+        setCategories(loadedCats);
+        setServices(loadedSvcs);
+        persistCatalogCaches(loadedCats, loadedSvcs, isAdmin);
+        if (force && !silent) {
+          showToast('success', 'Catalog refreshed', `Loaded ${loadedSvcs.length} services from database.`);
+        }
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          catalogQuotaBackoffUntilRef.current = Date.now() + QUOTA_BACKOFF_MS;
+          if (!silent) {
+            showToast(
+              'warning',
+              'Database quota reached',
+              'Showing cached services so your catalog stays available.'
+            );
+          }
+        } else if (force && !silent) {
+          showToast('error', 'Refresh failed', err instanceof Error ? err.message : 'Unable to refresh catalog.');
+        }
+      } finally {
+        catalogFetchInFlightRef.current = false;
+        setCatalogRefreshing(false);
+      }
+    },
+    [isAdmin, persistCatalogCaches, showToast]
+  );
+
+  useEffect(() => {
+    void refreshCatalog({ silent: true });
+  }, [refreshCatalog]);
 
   const refreshProviders = useCallback(async () => {
     if (!auth.currentUser) return;
@@ -2306,6 +2464,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         }).catch(() => {});
 
+        clearCatalogCache();
+        void notifyServerCatalogInvalidated();
+        await refreshCatalog({ force: true, silent: true });
         showToast('success', 'Services imported', `Imported ${importedCount} services to storefront catalog.`);
         return true;
       } catch (err) {
@@ -2313,7 +2474,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
     },
-    [providers, services, showToast]
+    [notifyServerCatalogInvalidated, providers, refreshCatalog, services, showToast]
   );
 
   const autoCatalogSyncInFlightRef = useRef(false);
@@ -2463,6 +2624,39 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         await batch.commit();
       }
 
+      if (updates.length > 0) {
+        const patchMap = new Map(updates.map((u) => [u.docId, u.patch]));
+        const nextServices = services.map((s) => {
+          const p = s.docId ? patchMap.get(s.docId) : undefined;
+          if (!p) return s;
+          return {
+            ...s,
+            providerRatePer1000:
+              p.providerRatePer1000 !== undefined ? Number(p.providerRatePer1000) : s.providerRatePer1000,
+            previousProviderRate:
+              p.previousProviderRate !== undefined ? Number(p.previousProviderRate) : s.previousProviderRate,
+            ratePer1000: p.ratePer1000 !== undefined ? Number(p.ratePer1000) : s.ratePer1000,
+            priceChanged: p.priceChanged !== undefined ? Boolean(p.priceChanged) : s.priceChanged,
+            lossRisk: p.lossRisk !== undefined ? Boolean(p.lossRisk) : s.lossRisk,
+            avgTime: p.avgTime !== undefined ? String(p.avgTime) : s.avgTime,
+            description: p.description !== undefined ? String(p.description) : s.description,
+            min: p.min !== undefined ? Number(p.min) : s.min,
+            max: p.max !== undefined ? Number(p.max) : s.max,
+            refill: p.refill !== undefined ? Boolean(p.refill) : s.refill,
+            dripFeed: p.dripFeed !== undefined ? Boolean(p.dripFeed) : s.dripFeed,
+            cancel: p.cancel !== undefined ? Boolean(p.cancel) : s.cancel,
+            providerUnavailable:
+              p.providerUnavailable !== undefined ? Boolean(p.providerUnavailable) : s.providerUnavailable,
+            autoDisabledReason:
+              p.autoDisabledReason !== undefined ? String(p.autoDisabledReason || '') : s.autoDisabledReason,
+            enabled: p.enabled !== undefined ? Boolean(p.enabled) : s.enabled,
+          };
+        });
+        setServices(nextServices);
+        persistCatalogCaches(categories, nextServices, isAdmin);
+        void notifyServerCatalogInvalidated();
+      }
+
       try {
         localStorage.setItem('ghourismm_last_catalog_sync_v3', String(Date.now()));
       } catch {
@@ -2483,7 +2677,17 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     } finally {
       autoCatalogSyncInFlightRef.current = false;
     }
-  }, [apiFetch, providers, services, showToast, siteSettings.autoAdjustPriceOnRateIncrease]);
+  }, [
+    apiFetch,
+    categories,
+    isAdmin,
+    notifyServerCatalogInvalidated,
+    persistCatalogCaches,
+    providers,
+    services,
+    showToast,
+    siteSettings.autoAdjustPriceOnRateIncrease,
+  ]);
 
   const syncAllServicePricesRef = useRef(syncAllServicePrices);
   useEffect(() => {
@@ -2607,11 +2811,14 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       }
 
       await batch.commit();
+      clearCatalogCache();
+      void notifyServerCatalogInvalidated();
+      await refreshCatalog({ force: true, silent: true });
       showToast('success', 'Starter catalog seeded', `Added ${INITIAL_SERVICES.length} services and missing defaults to Firestore.`);
     } catch (err) {
       showToast('error', 'Seed failed', err instanceof Error ? err.message : 'Error');
     }
-  }, [authEmail, showToast]);
+  }, [authEmail, notifyServerCatalogInvalidated, refreshCatalog, showToast]);
 
   const updateServiceDetails = useCallback(
     async (
@@ -2694,13 +2901,44 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         }
 
         await updateDoc(doc(db, 'services', docId), cleanUpdates);
+        const nextServices = services.map((s) =>
+          s.docId === docId
+            ? {
+                ...s,
+                ...(cleanUpdates.name !== undefined ? { name: String(cleanUpdates.name) } : {}),
+                ...(cleanUpdates.category !== undefined ? { category: String(cleanUpdates.category) } : {}),
+                ...(cleanUpdates.serviceType !== undefined ? { serviceType: cleanUpdates.serviceType as ServiceType } : {}),
+                ...(cleanUpdates.description !== undefined ? { description: String(cleanUpdates.description) } : {}),
+                ...(cleanUpdates.marginPercent !== undefined ? { marginPercent: Number(cleanUpdates.marginPercent) } : {}),
+                ...(cleanUpdates.ratePer1000 !== undefined ? { ratePer1000: Number(cleanUpdates.ratePer1000) } : {}),
+                ...(cleanUpdates.min !== undefined ? { min: Number(cleanUpdates.min) } : {}),
+                ...(cleanUpdates.max !== undefined ? { max: Number(cleanUpdates.max) } : {}),
+                ...(cleanUpdates.refill !== undefined ? { refill: Boolean(cleanUpdates.refill) } : {}),
+                ...(cleanUpdates.cancel !== undefined ? { cancel: Boolean(cleanUpdates.cancel) } : {}),
+                ...(cleanUpdates.enabled !== undefined ? { enabled: Boolean(cleanUpdates.enabled) } : {}),
+                ...(cleanUpdates.sortOrder !== undefined ? { sortOrder: Number(cleanUpdates.sortOrder) } : {}),
+                ...(cleanUpdates.lossRisk !== undefined ? { lossRisk: Boolean(cleanUpdates.lossRisk) } : {}),
+                ...(cleanUpdates.priceChanged !== undefined ? { priceChanged: Boolean(cleanUpdates.priceChanged) } : {}),
+                ...(cleanUpdates.backupProviderId !== undefined ? { backupProviderId: String(cleanUpdates.backupProviderId) } : {}),
+                ...(cleanUpdates.backupProviderServiceId !== undefined
+                  ? { backupProviderServiceId: String(cleanUpdates.backupProviderServiceId) }
+                  : {}),
+                ...(cleanUpdates.backupProviderRatePer1000 !== undefined
+                  ? { backupProviderRatePer1000: Number(cleanUpdates.backupProviderRatePer1000) }
+                  : {}),
+              }
+            : s
+        );
+        setServices(nextServices);
+        persistCatalogCaches(categories, nextServices, isAdmin);
+        void notifyServerCatalogInvalidated();
         showToast('success', 'Service updated');
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         showToast('error', 'Update failed', msg);
       }
     },
-    [services, showToast]
+    [categories, isAdmin, notifyServerCatalogInvalidated, persistCatalogCaches, services, showToast]
   );
 
   const bulkServicesAction = useCallback(
@@ -2719,6 +2957,32 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             marginPercent: extra?.marginPercent,
           }),
         });
+        const idSet = new Set(serviceDocIds);
+        if (action === 'margin' || action === 'applySyncedPrices') {
+          clearCatalogCache();
+          await refreshCatalog({ force: true, silent: true });
+        } else {
+          const orderMap = new Map(serviceDocIds.map((id, idx) => [id, idx + 1]));
+          const nextServices =
+            action === 'delete'
+              ? services.filter((s) => !s.docId || !idSet.has(s.docId))
+              : services
+                  .map((s) => {
+                    if (!s.docId || !idSet.has(s.docId)) return s;
+                    if (action === 'enable') return { ...s, enabled: true };
+                    if (action === 'disable') return { ...s, enabled: false };
+                    if (action === 'category' && extra?.category) {
+                      return { ...s, category: safeSliceText(extra.category.trim(), 80) };
+                    }
+                    if (action === 'reorder') {
+                      return { ...s, sortOrder: orderMap.get(s.docId) ?? s.sortOrder };
+                    }
+                    return s;
+                  })
+                  .sort((a, b) => (a.sortOrder ?? a.id) - (b.sortOrder ?? b.id));
+          setServices(nextServices);
+          persistCatalogCaches(categories, nextServices, isAdmin);
+        }
         showToast('success', 'Bulk action applied', `Updated ${serviceDocIds.length} services.`);
       } catch {
         try {
@@ -2737,13 +3001,35 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             });
             await batch.commit();
           }
+          const idSet = new Set(serviceDocIds);
+          const orderMap = new Map(serviceDocIds.map((id, idx) => [id, idx + 1]));
+          const nextServices =
+            action === 'delete'
+              ? services.filter((s) => !s.docId || !idSet.has(s.docId))
+              : services
+                  .map((s) => {
+                    if (!s.docId || !idSet.has(s.docId)) return s;
+                    if (action === 'enable') return { ...s, enabled: true };
+                    if (action === 'disable') return { ...s, enabled: false };
+                    if (action === 'category' && extra?.category) {
+                      return { ...s, category: safeSliceText(extra.category.trim(), 80) };
+                    }
+                    if (action === 'reorder') {
+                      return { ...s, sortOrder: orderMap.get(s.docId) ?? s.sortOrder };
+                    }
+                    return s;
+                  })
+                  .sort((a, b) => (a.sortOrder ?? a.id) - (b.sortOrder ?? b.id));
+          setServices(nextServices);
+          persistCatalogCaches(categories, nextServices, isAdmin);
+          void notifyServerCatalogInvalidated();
           showToast('success', 'Bulk action applied', `Updated ${serviceDocIds.length} services.`);
         } catch (err2) {
           showToast('error', 'Bulk action failed', err2 instanceof Error ? err2.message : String(err2));
         }
       }
     },
-    [apiFetch, showToast]
+    [apiFetch, categories, isAdmin, notifyServerCatalogInvalidated, persistCatalogCaches, refreshCatalog, services, showToast]
   );
 
   const createManualService = useCallback(
@@ -2768,6 +3054,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         const cleanMin = Math.max(1, Math.floor(Number(payload.min || 1)));
         const cleanMax = Math.max(cleanMin, Math.floor(Number(payload.max || cleanMin)));
         const cleanRate = Math.max(0, Number(payload.ratePer1000 || 0));
+        const cleanCategory = safeSliceText((payload.category || 'Instagram').trim(), 80) || 'Instagram';
+        const cleanName = safeSliceText(payload.name.trim(), 240) || `Manual Service ${maxDisplay + 1}`;
+        const cleanDesc = safeSliceText(payload.description.trim(), 1000);
+        const cleanAvgTime = formatAvgTimeWithUnit(payload.avgTime) || 'Not specified';
         await setDoc(doc(db, 'services', id), {
           id,
           displayId: maxDisplay + 1,
@@ -2775,16 +3065,16 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           providerName: 'Manual Fulfillment',
           providerServiceId: `manual_${maxDisplay + 1}`,
           isManual: true,
-          category: safeSliceText((payload.category || 'Instagram').trim(), 80) || 'Instagram',
+          category: cleanCategory,
           serviceType: payload.serviceType,
-          name: safeSliceText(payload.name.trim(), 240) || `Manual Service ${maxDisplay + 1}`,
-          description: safeSliceText(payload.description.trim(), 1000),
+          name: cleanName,
+          description: cleanDesc,
           providerRatePer1000: cleanRate,
           marginPercent: 0,
           ratePer1000: cleanRate,
           min: cleanMin,
           max: cleanMax,
-          avgTime: formatAvgTimeWithUnit(payload.avgTime) || 'Not specified',
+          avgTime: cleanAvgTime,
           refill: Boolean(payload.refill),
           dripFeed: Boolean(payload.dripFeed),
           cancel: Boolean(payload.cancel),
@@ -2792,6 +3082,33 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           sortOrder: maxSortOrder + 1,
           updatedAt: serverTimestamp(),
         });
+        const created: SmmService = {
+          docId: id,
+          id: maxDisplay + 1,
+          providerId: 'manual',
+          providerName: 'Manual Fulfillment',
+          providerServiceId: `manual_${maxDisplay + 1}`,
+          isManual: true,
+          category: cleanCategory,
+          serviceType: payload.serviceType,
+          name: cleanName,
+          description: cleanDesc,
+          providerRatePer1000: cleanRate,
+          marginPercent: 0,
+          ratePer1000: cleanRate,
+          min: cleanMin,
+          max: cleanMax,
+          avgTime: cleanAvgTime,
+          refill: Boolean(payload.refill),
+          dripFeed: Boolean(payload.dripFeed),
+          cancel: Boolean(payload.cancel),
+          enabled: Boolean(payload.enabled),
+          sortOrder: maxSortOrder + 1,
+        };
+        const nextServices = [...services, created];
+        setServices(nextServices);
+        persistCatalogCaches(categories, nextServices, isAdmin);
+        void notifyServerCatalogInvalidated();
         showToast('success', 'Manual service created', `${payload.name} added to catalog.`);
         return true;
       } catch (err) {
@@ -2799,13 +3116,17 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
     },
-    [services, showToast]
+    [categories, isAdmin, notifyServerCatalogInvalidated, persistCatalogCaches, services, showToast]
   );
 
   const deleteService = useCallback(
     async (docId: string) => {
       try {
         await deleteDoc(doc(db, 'services', docId));
+        const nextServices = services.filter((s) => s.docId !== docId);
+        setServices(nextServices);
+        persistCatalogCaches(categories, nextServices, isAdmin);
+        void notifyServerCatalogInvalidated();
         showToast('warning', 'Service deleted');
         return true;
       } catch (err) {
@@ -2813,7 +3134,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
     },
-    [showToast]
+    [categories, isAdmin, notifyServerCatalogInvalidated, persistCatalogCaches, services, showToast]
   );
 
   const reorderServices = useCallback(
@@ -2828,6 +3149,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           });
           await batch.commit();
         }
+        const orderMap = new Map(orderedDocIds.map((id, idx) => [id, idx + 1]));
+        const nextServices = [...services]
+          .map((s) => (s.docId && orderMap.has(s.docId) ? { ...s, sortOrder: orderMap.get(s.docId)! } : s))
+          .sort((a, b) => (a.sortOrder ?? a.id) - (b.sortOrder ?? b.id));
+        setServices(nextServices);
+        persistCatalogCaches(categories, nextServices, isAdmin);
+        void notifyServerCatalogInvalidated();
         showToast('success', 'Service order saved');
         return true;
       } catch (err) {
@@ -2835,7 +3163,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
     },
-    [showToast]
+    [categories, isAdmin, notifyServerCatalogInvalidated, persistCatalogCaches, services, showToast]
   );
 
   const createCategory = useCallback(
@@ -2860,20 +3188,30 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         const slug = rawSlug || `cat-${Date.now()}`;
         const rawId = payload.id || slug.replace(/-/g, '_');
         const id = rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) || `cat_${Date.now()}`;
+        const nextCat: ServiceCategory = {
+          id,
+          name: cleanName,
+          slug,
+          icon: (payload.icon || 'Layers').trim().slice(0, 40),
+          sortOrder: payload.sortOrder ?? categories.length + 1,
+          defaultMarginPercent: Math.max(0, Math.min(10000, Number(payload.defaultMarginPercent || 0))),
+          enabled: payload.enabled !== false,
+        };
         await setDoc(
           doc(db, 'categories', id),
           {
-            id,
-            name: cleanName,
-            slug,
-            icon: (payload.icon || 'Layers').trim().slice(0, 40),
-            sortOrder: payload.sortOrder ?? categories.length + 1,
-            defaultMarginPercent: Math.max(0, Math.min(10000, Number(payload.defaultMarginPercent || 0))),
-            enabled: payload.enabled !== false,
+            ...nextCat,
             updatedAt: serverTimestamp(),
           },
           { merge: true }
         );
+        const nextCategories = [
+          ...categories.filter((c) => c.id !== id),
+          nextCat,
+        ].sort((a, b) => a.sortOrder - b.sortOrder);
+        setCategories(nextCategories);
+        persistCatalogCaches(nextCategories, services, isAdmin);
+        void notifyServerCatalogInvalidated();
         showToast('success', payload.id ? 'Category updated' : 'Category created');
         return true;
       } catch (err) {
@@ -2881,7 +3219,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
     },
-    [categories.length, showToast]
+    [categories, isAdmin, notifyServerCatalogInvalidated, persistCatalogCaches, services, showToast]
   );
 
   const reorderCategories = useCallback(
@@ -2893,6 +3231,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           batch.update(doc(db, 'categories', id), { sortOrder: index + 1, updatedAt: serverTimestamp() });
         });
         await batch.commit();
+        const orderMap = new Map(orderedIds.map((id, idx) => [id, idx + 1]));
+        const nextCategories = [...categories]
+          .map((c) => (orderMap.has(c.id) ? { ...c, sortOrder: orderMap.get(c.id)! } : c))
+          .sort((a, b) => a.sortOrder - b.sortOrder);
+        setCategories(nextCategories);
+        persistCatalogCaches(nextCategories, services, isAdmin);
+        void notifyServerCatalogInvalidated();
         showToast('success', 'Category order updated');
         return true;
       } catch (err) {
@@ -2900,13 +3245,17 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
     },
-    [showToast]
+    [categories, isAdmin, notifyServerCatalogInvalidated, persistCatalogCaches, services, showToast]
   );
 
   const deleteCategory = useCallback(
     async (id: string) => {
       try {
         await deleteDoc(doc(db, 'categories', id));
+        const nextCategories = categories.filter((c) => c.id !== id);
+        setCategories(nextCategories);
+        persistCatalogCaches(nextCategories, services, isAdmin);
+        void notifyServerCatalogInvalidated();
         showToast('warning', 'Category deleted');
         return true;
       } catch (err) {
@@ -2914,7 +3263,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
     },
-    [showToast]
+    [categories, isAdmin, notifyServerCatalogInvalidated, persistCatalogCaches, services, showToast]
   );
 
   const syncOrdersNow = useCallback(async () => {
@@ -3752,6 +4101,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       emailTemplates,
       categories,
       services,
+      catalogRefreshing,
+      catalogLastUpdatedAt,
+      refreshCatalog,
       orders,
       transactions,
       tickets,
@@ -3855,6 +4207,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       emailTemplates,
       categories,
       services,
+      catalogRefreshing,
+      catalogLastUpdatedAt,
+      refreshCatalog,
       orders,
       transactions,
       tickets,
