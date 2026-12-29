@@ -144,10 +144,20 @@ export function AdminServicesPage() {
     return Array.from(set);
   }, [categories, services]);
 
-  const filtered = useMemo(
-    () => filterServices(services, query, category, false),
-    [services, query, category]
-  );
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return filterServices(services, '', category, false);
+    return services.filter((svc) => {
+      if (category && category !== 'All' && svc.category !== category) return false;
+      return (
+        svc.name.toLowerCase().includes(q) ||
+        svc.category.toLowerCase().includes(q) ||
+        String(svc.id).includes(q) ||
+        String(svc.providerServiceId || '').toLowerCase().includes(q) ||
+        svc.description.toLowerCase().includes(q)
+      );
+    });
+  }, [services, query, category]);
 
   const paged = useMemo(() => paginateItems(filtered, page, 10), [filtered, page]);
 
@@ -590,7 +600,7 @@ export function AdminServicesPage() {
       {/* Top Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold text-[var(--text)]">Services & Margin Control</h2>
+          <h2 className="text-base font-semibold text-[var(--text)]">Services &amp; Margin Control ({services.length})</h2>
           <p className="text-xs text-[var(--text-muted)]">
             Import services from connected providers, configure markups, sync upstream costs, and manage catalog visibility.
           </p>

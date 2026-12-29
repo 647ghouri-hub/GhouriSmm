@@ -33,9 +33,6 @@ export function AdminSettingsPage() {
   const [minDeposit, setMinDeposit] = useState(String(siteSettings.minDeposit));
   const [maintenanceMode, setMaintenanceMode] = useState(siteSettings.maintenanceMode);
   const [maintenanceMessage, setMaintenanceMessage] = useState(siteSettings.maintenanceMessage);
-  const [adminSessionDuration, setAdminSessionDuration] = useState<'12h' | '7d'>(
-    siteSettings.adminSessionDuration || '12h'
-  );
   const [autoDisableOnLowBalance, setAutoDisableOnLowBalance] = useState(siteSettings.autoDisableOnLowBalance);
   const [autoDisableLossRisk, setAutoDisableLossRisk] = useState(siteSettings.autoDisableLossRisk);
   const [autoAdjustPriceOnRateIncrease, setAutoAdjustPriceOnRateIncrease] = useState(
@@ -70,7 +67,6 @@ export function AdminSettingsPage() {
     setMinDeposit(String(siteSettings.minDeposit));
     setMaintenanceMode(siteSettings.maintenanceMode);
     setMaintenanceMessage(siteSettings.maintenanceMessage);
-    setAdminSessionDuration(siteSettings.adminSessionDuration || '12h');
     setAutoDisableOnLowBalance(siteSettings.autoDisableOnLowBalance);
     setAutoDisableLossRisk(siteSettings.autoDisableLossRisk);
     setAutoAdjustPriceOnRateIncrease(siteSettings.autoAdjustPriceOnRateIncrease);
@@ -118,7 +114,7 @@ export function AdminSettingsPage() {
       minDeposit: Math.max(0, Number(minDeposit) || 0),
       maintenanceMode,
       maintenanceMessage: maintenanceMessage.trim(),
-      ...(adminRole === 'owner' ? { adminSessionDuration } : {}),
+      ...(adminRole === 'owner' ? { adminSessionDuration: '7d' as const } : {}),
       autoDisableOnLowBalance,
       autoDisableLossRisk,
       autoAdjustPriceOnRateIncrease,
@@ -311,26 +307,8 @@ export function AdminSettingsPage() {
                 <Clock className="w-3.5 h-3.5" />
                 <span>Admin Session Expiry (Owner Only)</span>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                {(
-                  [
-                    ['12h', '12 Hours (Strict)'],
-                    ['7d', '7 Days (Extended)'],
-                  ] as const
-                ).map(([dur, label]) => (
-                  <button
-                    key={dur}
-                    type="button"
-                    onClick={() => setAdminSessionDuration(dur)}
-                    className={`px-3 py-2 text-xs font-semibold rounded-[var(--radius)] border cursor-pointer ${
-                      adminSessionDuration === dur
-                        ? 'border-[var(--primary)] bg-[var(--accent-soft)] text-[var(--primary)]'
-                        : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)]'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+              <div className="px-3 py-2 text-xs font-semibold rounded-[var(--radius)] border border-[var(--primary)] bg-[var(--accent-soft)] text-[var(--primary)]">
+                7 Days (1 Week) — Active
               </div>
             </div>
           )}

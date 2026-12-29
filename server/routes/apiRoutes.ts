@@ -80,7 +80,7 @@ import {
   userCustomRatesSchema,
   userStandingSchema,
 } from '../validation.ts';
-import { computeResellerPrice, detectPriceChange, roundCurrency } from '../../src/utils/smm.ts';
+import { computeResellerPrice, detectPriceChange, roundCurrency, safeSliceText } from '../../src/utils/smm.ts';
 import { isServiceLossRisk, redactApiKeyFromText } from '../../src/utils/autoPurchase.ts';
 import { formatAvgTimeWithUnit, normalizeProviderUrl } from '../../src/utils/providerParser.ts';
 import { INITIAL_SERVICES } from '../../src/data/mockData.ts';
@@ -141,13 +141,9 @@ apiRouter.post('/auth/session', requireAuth, async (req: AuthenticatedRequest, r
     const decoded = req.authUser!;
     const fallbackName = typeof req.body?.name === 'string' ? req.body.name : undefined;
     const result = await ensureUserAndAdminBootstrap(decoded, fallbackName);
-    let sessionDuration: '12h' | '7d' = '12h';
+    const sessionDuration: '12h' | '7d' = '7d';
     if (result.iamAvailable) {
       await ensureDefaultSettingsAndCatalog().catch(() => {});
-      const settingsSnap = await adminDb.collection('settings').doc('site').get().catch(() => null);
-      if (settingsSnap?.exists && settingsSnap.data()?.adminSessionDuration === '7d') {
-        sessionDuration = '7d';
-      }
     }
     const authTime = decoded.auth_time || Math.floor(Date.now() / 1000);
     const maxAgeSec = resolveSessionMaxAgeSeconds(sessionDuration);
@@ -1748,80 +1744,86 @@ apiRouter.post('/admin/services/import', requirePermission('manageServices'), as
     const provName = String(provSnap.data()!.name);
 
     const existingServicesSnap = await adminDb.collection('services').get();
+    const existingByDocId = new Map<string, FirebaseFirestore.DocumentData>();
     let maxDisplayId = 1000;
     let maxSortOrder = 0;
     for (const d of existingServicesSnap.docs) {
-      maxDisplayId = Math.max(maxDisplayId, Number(d.data().displayId) || 1000);
-      maxSortOrder = Math.max(maxSortOrder, Number(d.data().sortOrder) || 0);
+      const data = d.data();
+      existingByDocId.set(d.id, data);
+      maxDisplayId = Math.max(maxDisplayId, Number(data.displayId) || 1000);
+      maxSortOrder = Math.max(maxSortOrder, Number(data.sortOrder) || 0);
     }
 
-    const batch = adminDb.batch();
     let importedCount = 0;
 
-    for (const item of items) {
-      const rawDocId = `${providerId}_${item.providerServiceId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-      const rawSnap = await adminDb.collection('providerServices').doc(rawDocId).get().catch(() => null);
-      const rawData = rawSnap?.exists ? rawSnap.data()! : null;
+    for (let i = 0; i < items.length; i += 400) {
+      const chunk = items.slice(i, i + 400);
+      const batch = adminDb.batch();
 
-      const providerRate =
-        item.providerRatePer1000 !== undefined
-          ? Number(item.providerRatePer1000)
-          : rawData
-            ? Number(rawData.providerRatePer1000)
-            : 0;
-      const sellRate = computeResellerPrice(providerRate, item.marginPercent);
-      const svcDocRef = adminDb.collection('services').doc(rawDocId);
-      const alreadyExists = existingServicesSnap.docs.some((d) => d.id === rawDocId);
+      for (const item of chunk) {
+        const rawDocId = `${providerId}_${item.providerServiceId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+        const rawSnap = await adminDb.collection('providerServices').doc(rawDocId).get().catch(() => null);
+        const rawData = rawSnap?.exists ? rawSnap.data()! : null;
 
-      if (!alreadyExists) {
-        maxDisplayId += 1;
-        maxSortOrder += 1;
+        const providerRate =
+          item.providerRatePer1000 !== undefined
+            ? Number(item.providerRatePer1000)
+            : rawData
+              ? Number(rawData.providerRatePer1000)
+              : 0;
+        const sellRate = computeResellerPrice(providerRate, item.marginPercent);
+        const svcDocRef = adminDb.collection('services').doc(rawDocId);
+        const existingData = existingByDocId.get(rawDocId);
+
+        if (!existingData) {
+          maxDisplayId += 1;
+          maxSortOrder += 1;
+        }
+
+        const safeMin = Math.max(1, Math.floor(item.min ?? Number(rawData?.min || 1)));
+        const safeMax = Math.max(safeMin, Math.floor(item.max ?? Number(rawData?.max || safeMin)));
+        const safeCategory = safeSliceText((item.category || 'General').trim(), 80) || 'General';
+        const safeName = safeSliceText((item.name || `Service #${item.providerServiceId}`).trim(), 240);
+        const safeDesc = safeSliceText((item.description || String(rawData?.description || '')).trim(), 1000);
+
+        batch.set(
+          svcDocRef,
+          {
+            id: rawDocId,
+            displayId: existingData ? Number(existingData.displayId) : maxDisplayId,
+            providerId,
+            providerName: provName,
+            providerServiceId: item.providerServiceId,
+            isManual: false,
+            category: safeCategory,
+            serviceType: item.serviceType || rawData?.serviceType || 'Default',
+            name: safeName,
+            description: safeDesc,
+            providerRatePer1000: providerRate,
+            previousProviderRate: providerRate,
+            priceChanged: false,
+            marginPercent: item.marginPercent,
+            ratePer1000: sellRate,
+            min: safeMin,
+            max: safeMax,
+            avgTime:
+              formatAvgTimeWithUnit(item.avgTime) ||
+              formatAvgTimeWithUnit(rawData?.avgTime) ||
+              'Not specified',
+            refill: item.refill !== undefined ? Boolean(item.refill) : Boolean(rawData?.refill),
+            dripFeed: item.dripFeed !== undefined ? Boolean(item.dripFeed) : Boolean(rawData?.dripFeed),
+            cancel: item.cancel !== undefined ? Boolean(item.cancel) : Boolean(rawData?.cancel),
+            enabled: item.enabled,
+            sortOrder: existingData ? Number(existingData.sortOrder || maxSortOrder) : maxSortOrder,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+        importedCount += 1;
       }
 
-      const safeMin = Math.max(1, Math.floor(item.min ?? Number(rawData?.min || 1)));
-      const safeMax = Math.max(safeMin, Math.floor(item.max ?? Number(rawData?.max || safeMin)));
-
-      batch.set(
-        svcDocRef,
-        {
-          id: rawDocId,
-          displayId: alreadyExists
-            ? Number(existingServicesSnap.docs.find((d) => d.id === rawDocId)!.data().displayId)
-            : maxDisplayId,
-          providerId,
-          providerName: provName,
-          providerServiceId: item.providerServiceId,
-          isManual: false,
-          category: item.category,
-          serviceType: item.serviceType || rawData?.serviceType || 'Default',
-          name: item.name,
-          description: item.description || String(rawData?.description || ''),
-          providerRatePer1000: providerRate,
-          previousProviderRate: providerRate,
-          priceChanged: false,
-          marginPercent: item.marginPercent,
-          ratePer1000: sellRate,
-          min: safeMin,
-          max: safeMax,
-          avgTime:
-            formatAvgTimeWithUnit(item.avgTime) ||
-            formatAvgTimeWithUnit(rawData?.avgTime) ||
-            'Not specified',
-          refill: item.refill !== undefined ? Boolean(item.refill) : Boolean(rawData?.refill),
-          dripFeed: item.dripFeed !== undefined ? Boolean(item.dripFeed) : Boolean(rawData?.dripFeed),
-          cancel: item.cancel !== undefined ? Boolean(item.cancel) : Boolean(rawData?.cancel),
-          enabled: item.enabled,
-          sortOrder: alreadyExists
-            ? Number(existingServicesSnap.docs.find((d) => d.id === rawDocId)!.data().sortOrder || maxSortOrder)
-            : maxSortOrder,
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
-      importedCount += 1;
+      await batch.commit();
     }
-
-    await batch.commit();
 
     const updatedProvServices = await adminDb
       .collection('services')

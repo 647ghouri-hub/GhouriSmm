@@ -102,10 +102,11 @@ test('Owner account cannot be suspended, modified, or removed', () => {
   assert.equal(resValid.allowed, true);
 });
 
-test('Admin session expiry handles 12h default and 7d owner preference', () => {
-  assert.equal(resolveSessionMaxAgeSeconds('12h'), 43200);
+test('Admin session expiry enforces 7d (one week) limit', () => {
   assert.equal(resolveSessionMaxAgeSeconds('7d'), 604800);
-  assert.equal(isSessionExpired(1000, 1000 + 43201, '12h'), true);
+  assert.equal(resolveSessionMaxAgeSeconds('12h'), 604800);
+  assert.equal(resolveSessionMaxAgeSeconds(undefined), 604800);
+  assert.equal(isSessionExpired(1000, 1000 + 43201, '12h'), false);
   assert.equal(isSessionExpired(1000, 1000 + 43201, '7d'), false);
   assert.equal(isSessionExpired(1000, 1000 + 604801, '7d'), true);
 });

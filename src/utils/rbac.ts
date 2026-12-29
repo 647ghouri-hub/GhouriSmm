@@ -151,8 +151,8 @@ export function resolveClientRole(params: {
   return { role: 'user', source: 'default', emailLower };
 }
 
-export function resolveSessionMaxAgeSeconds(duration?: string | null): number {
-  return duration === '7d' ? 7 * 24 * 60 * 60 : 12 * 60 * 60;
+export function resolveSessionMaxAgeSeconds(_duration?: string | null): number {
+  return 7 * 24 * 60 * 60;
 }
 
 export function isSessionExpired(

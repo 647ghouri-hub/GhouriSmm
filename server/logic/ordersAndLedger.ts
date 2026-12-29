@@ -1620,7 +1620,7 @@ export async function ensureDefaultSettingsAndCatalog(): Promise<void> {
     if (!existing?.currencySymbol) patch.currencySymbol = '$';
     if (!existing?.currencyRates) patch.currencyRates = DEFAULT_SITE_SETTINGS.currencyRates;
     if (!existing?.whatsappNumber) patch.whatsappNumber = DEFAULT_SITE_SETTINGS.whatsappNumber;
-    if (!existing?.adminSessionDuration) patch.adminSessionDuration = '12h';
+    if (existing?.adminSessionDuration !== '7d') patch.adminSessionDuration = '7d';
     if (existing?.autoApproveDeposits !== false) {
       patch.autoApproveDeposits = false;
     }

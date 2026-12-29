@@ -154,15 +154,13 @@ export async function requireAdmin(
     const normEmail = (decoded.email || '').trim().toLowerCase();
 
     try {
-      const [settingsSnap, emailAdminSnap, uidAdminSnap] = await Promise.all([
-        adminDb.collection('settings').doc('site').get(),
+      const [emailAdminSnap, uidAdminSnap] = await Promise.all([
         normEmail ? adminDb.collection('admins').doc(normEmail).get() : Promise.resolve(null),
         adminDb.collection('admins').doc(decoded.uid).get(),
       ]);
       const adminSnap = emailAdminSnap && emailAdminSnap.exists ? emailAdminSnap : uidAdminSnap;
 
-      const sessionDuration =
-        settingsSnap.exists && settingsSnap.data()?.adminSessionDuration === '7d' ? '7d' : '12h';
+      const sessionDuration = '7d' as const;
       const nowSeconds = Math.floor(Date.now() / 1000);
       const authTime = decoded.auth_time || decoded.iat || 0;
       if (isSessionExpired(authTime, nowSeconds, sessionDuration)) {
@@ -215,11 +213,7 @@ export async function requireAdmin(
       // admins/{email} document via Firestore REST using the caller's own Firebase ID token.
       if (isIamPermissionError(err) && req.authToken) {
         try {
-          let sessionDuration: '12h' | '7d' = '12h';
-          const siteRest = await fetchFirestoreDocViaCallerToken('settings', 'site', req.authToken).catch(() => null);
-          if (siteRest && siteRest.ok && siteRest.exists && siteRest.doc?.fields?.adminSessionDuration?.stringValue === '7d') {
-            sessionDuration = '7d';
-          }
+          const sessionDuration: '12h' | '7d' = '7d';
           const nowSeconds = Math.floor(Date.now() / 1000);
           const authTime = decoded.auth_time || decoded.iat || 0;
           if (isSessionExpired(authTime, nowSeconds, sessionDuration)) {

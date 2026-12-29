@@ -11,7 +11,7 @@ export type CatalogGroupKey =
   | 'whatsapp'
   | 'other';
 
-export type CatalogFilterKey = 'all' | 'premium_vpn' | 'subscriptions' | CatalogGroupKey;
+export type CatalogFilterKey = 'all' | 'free' | 'premium_vpn' | 'subscriptions' | CatalogGroupKey;
 
 export interface CatalogGroupMeta {
   key: CatalogGroupKey;
@@ -48,33 +48,53 @@ const PREMIUM_VPN_REGEX = /\b(premium\s*vpn|vpn|nord\s*vpn|express\s*vpn|surfsha
 const PREMIUM_REGEX = /\b(premium|vip|exclusive|elite|featured|signature)\b/i;
 const SUBSCRIPTIONS_REGEX = /\b(subscriptions?|subscription\s*plans?|netflix|disney\+?|prime\s*video|hbo\s*max|chatgpt\s*plus|canva\s*pro|capcut\s*pro|adobe\s*creative|streaming\s*accounts?)\b/i;
 const NEW_UPDATED_REGEX = /\b(new|updated|update|latest|fresh|recently\s*added|just\s*added)\b/i;
-const PINNED_FREE_VIEWS_CAT_REGEX = /\b100\s*free\s*views\b/i;
+const FREE_SERVICE_CAT_REGEX = /\b(100\s*free\s*views|free\s*(services?|views?|likes?|followers?|subscribers?|members?|plays?|shares?|comments?|reactions?|trial))\b/i;
+const SPOTIFY_REGEX = /\bspotify\b/i;
+const EXACT_TOP_PREMIUM_CAT_REGEX =
+  /^[\s\p{Extended_Pictographic}\p{Symbol}\p{Punctuation}]*(premium|vip)\s*(services?|packages?|accounts?|bundle)?[\s\p{Extended_Pictographic}\p{Symbol}\p{Punctuation}]*$/iu;
 
-export const PINNED_TOP_SERVICE_IDS = new Set<number>([7710]);
+export const PINNED_TOP_SERVICE_IDS = new Set<number>([7710, 8197, 8198, 8199]);
+
+export function isManualCatalogService(
+  service: Pick<SmmService, 'isManual' | 'providerId'>
+): boolean {
+  return Boolean(service.isManual) || String(service.providerId || '').trim().toLowerCase() === 'manual';
+}
+
+export function isFreeService(
+  service: Pick<SmmService, 'category' | 'name'> & { id?: number }
+): boolean {
+  if (service.id !== undefined && PINNED_TOP_SERVICE_IDS.has(Number(service.id))) {
+    return true;
+  }
+  const category = String(service.category || '').trim();
+  const name = String(service.name || '').trim();
+  if (SPOTIFY_REGEX.test(category) || SPOTIFY_REGEX.test(name)) {
+    return false;
+  }
+  return FREE_SERVICE_CAT_REGEX.test(category) || /\b100\s*free\s*views\b/i.test(name);
+}
 
 export function getTopPriorityRank(
-  service: Pick<SmmService, 'category' | 'name'> & { id?: number }
+  service: Pick<SmmService, 'category' | 'name' | 'isManual' | 'providerId'> & { id?: number }
 ): number {
-  if (service.id !== undefined && PINNED_TOP_SERVICE_IDS.has(Number(service.id))) {
+  if (isFreeService(service)) {
     return -1;
   }
   const category = String(service.category || '').trim();
   const name = String(service.name || '').trim();
+  const isManual = isManualCatalogService(service);
   const isSpotifyPremium =
     /\bspotify\s+premium\b/i.test(category) || /\bspotify\s+premium\b/i.test(name);
-  const isExactTopPremiumCat =
-    /^[\s\p{Extended_Pictographic}\p{Symbol}\p{Punctuation}]*(premium|vip)\s*(services?|packages?|accounts?|bundle)?[\s\p{Extended_Pictographic}\p{Symbol}\p{Punctuation}]*$/iu.test(
-      category
-    );
-  if (PINNED_FREE_VIEWS_CAT_REGEX.test(category)) return -1;
+  const isExactTopPremiumCat = EXACT_TOP_PREMIUM_CAT_REGEX.test(category);
   if (CHEAPEST_REGEX.test(category)) return 0;
   if (BEST_REGEX.test(category)) return 1;
   if (PREMIUM_VPN_REGEX.test(category)) return 2;
-  if (isExactTopPremiumCat) return 3;
+  if (isExactTopPremiumCat && isManual) return 3;
   if (SUBSCRIPTIONS_REGEX.test(category)) return 4;
-  if (PREMIUM_REGEX.test(category) && !isSpotifyPremium) return 5;
+  if (PREMIUM_REGEX.test(category) && !isSpotifyPremium && isManual) return 5;
   if (PREMIUM_VPN_REGEX.test(name)) return 2;
-  if (PREMIUM_REGEX.test(name) && !isSpotifyPremium) return 5;
+  if (PREMIUM_REGEX.test(name) && !isSpotifyPremium && isManual) return 5;
   if (SUBSCRIPTIONS_REGEX.test(name)) return 4;
   return 99;
 }
@@ -90,9 +110,20 @@ export function isSubscriptionService(service: Pick<SmmService, 'category' | 'na
 }
 
 export function isPremiumService(
-  service: Pick<SmmService, 'category' | 'name'> & { id?: number }
+  service: Pick<SmmService, 'category' | 'name' | 'isManual' | 'providerId'> & { id?: number }
 ): boolean {
-  return getTopPriorityRank(service) < 99;
+  if (!isManualCatalogService(service)) return false;
+  if (isFreeService(service) || isPremiumVpnService(service) || isSubscriptionService(service)) {
+    return false;
+  }
+  const category = String(service.category || '').trim();
+  const name = String(service.name || '').trim();
+  const isSpotifyPremium =
+    /\bspotify\s+premium\b/i.test(category) || /\bspotify\s+premium\b/i.test(name);
+  return (
+    EXACT_TOP_PREMIUM_CAT_REGEX.test(category) ||
+    (!isSpotifyPremium && (PREMIUM_REGEX.test(category) || PREMIUM_REGEX.test(name)))
+  );
 }
 
 export function isNewOrUpdatedService(
@@ -122,7 +153,7 @@ export function detectPlatformGroup(
 }
 
 export function getPrimaryCatalogGroup(
-  service: Pick<SmmService, 'category' | 'name' | 'priceChanged'> & { id?: number }
+  service: Pick<SmmService, 'category' | 'name' | 'priceChanged' | 'isManual' | 'providerId'> & { id?: number }
 ): CatalogGroupKey {
   if (isPremiumService(service)) return 'premium';
   if (isNewOrUpdatedService(service)) return 'new_updated';
@@ -130,10 +161,11 @@ export function getPrimaryCatalogGroup(
 }
 
 export function serviceMatchesFilter(
-  service: Pick<SmmService, 'category' | 'name' | 'priceChanged'> & { id?: number },
+  service: Pick<SmmService, 'category' | 'name' | 'priceChanged' | 'isManual' | 'providerId'> & { id?: number },
   filter: CatalogFilterKey
 ): boolean {
   if (filter === 'all') return true;
+  if (filter === 'free') return isFreeService(service);
   if (filter === 'premium_vpn') return isPremiumVpnService(service);
   if (filter === 'subscriptions') return isSubscriptionService(service);
   if (filter === 'premium') return isPremiumService(service);
@@ -166,6 +198,9 @@ export function buildCatalogSections(
   if (filter !== 'all') {
     const matched = sortItems(services.filter((s) => serviceMatchesFilter(s, filter)));
     if (matched.length === 0) return [];
+    if (filter === 'free') {
+      return [{ key: 'premium', label: 'Free Services', services: matched }];
+    }
     if (filter === 'premium_vpn') {
       return [{ key: 'premium', label: 'Premium VPNs', services: matched }];
     }
@@ -259,28 +294,58 @@ export function buildRealCategoryOptions(
     const firstSvc = sorted[0];
     const firstSortOrder = firstSvc?.sortOrder && firstSvc.sortOrder > 0 ? firstSvc.sortOrder : Number.MAX_SAFE_INTEGER;
     const hasPinnedTop = sorted.some((s) => PINNED_TOP_SERVICE_IDS.has(Number(s.id)));
-    const catRank = getTopPriorityRank({ category: name, name: '' });
-    const allTop =
-      sorted.length > 0 && sorted.every((s) => getTopPriorityRank(s) < 99);
-    const topRank = hasPinnedTop
-      ? -1
-      : catRank < 99
-        ? catRank
-        : allTop
-          ? Math.min(...sorted.map((s) => getTopPriorityRank(s)))
-          : 99;
-    const categoryIsPremium = topRank < 99;
+    const hasManual = sorted.some((s) => isManualCatalogService(s));
+    const catIsFree = isFreeService({ category: name, name: '' });
+    const catIsVpn = PREMIUM_VPN_REGEX.test(name);
+    const catIsSub = SUBSCRIPTIONS_REGEX.test(name);
+    const catIsCheapest = CHEAPEST_REGEX.test(name);
+    const catIsBest = BEST_REGEX.test(name);
+    const catIsExactTopPremium = EXACT_TOP_PREMIUM_CAT_REGEX.test(name);
+    const catRank = getTopPriorityRank({
+      category: name,
+      name: '',
+      isManual: hasManual,
+    });
+    const allTop = sorted.length > 0 && sorted.every((s) => getTopPriorityRank(s) < 99);
+    const topRank =
+      hasPinnedTop || catIsFree
+        ? -1
+        : catIsCheapest
+          ? 0
+          : catIsBest
+            ? 1
+            : catIsVpn
+              ? 2
+              : catIsExactTopPremium && hasManual
+                ? 3
+                : catIsSub
+                  ? 4
+                  : catRank < 99
+                    ? catRank
+                    : allTop
+                      ? Math.min(...sorted.map((s) => getTopPriorityRank(s)))
+                      : 99;
+    const categoryIsPremium =
+      hasManual &&
+      !catIsFree &&
+      !catIsVpn &&
+      !catIsSub &&
+      sorted.some((s) => isPremiumService(s));
 
     let iconKey: CatalogFilterKey;
     if (SOCIAL_PLATFORM_FILTERS.has(platformFilter)) {
       iconKey = platformFilter;
-    } else if (platformFilter === 'premium_vpn' || topRank === 2) {
+    } else if (platformFilter === 'free') {
+      iconKey = 'free';
+    } else if (platformFilter === 'premium_vpn' || catIsVpn) {
       iconKey = 'premium_vpn';
-    } else if (platformFilter === 'subscriptions' || topRank === 4) {
+    } else if (platformFilter === 'subscriptions' || catIsSub) {
       iconKey = 'subscriptions';
+    } else if (platformFilter === 'premium') {
+      iconKey = 'premium';
     } else if (topRank === -1) {
       const detectedFromPinned = firstSvc ? detectPlatformGroup(firstSvc) : 'other';
-      iconKey = detectedFromPinned !== 'other' ? detectedFromPinned : 'premium';
+      iconKey = detectedFromPinned !== 'other' ? detectedFromPinned : 'free';
     } else if (categoryIsPremium) {
       iconKey = 'premium';
     } else {
@@ -289,8 +354,6 @@ export function buildRealCategoryOptions(
         iconKey = detectedFromCat;
       } else if (platformFilter === 'new_updated') {
         iconKey = 'new_updated';
-      } else if (platformFilter === 'premium') {
-        iconKey = 'premium';
       } else {
         const detectedFromFirst = firstSvc ? detectPlatformGroup(firstSvc) : 'other';
         iconKey =

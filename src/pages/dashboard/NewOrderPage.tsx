@@ -137,6 +137,7 @@ export function NewOrderPage() {
   const platformIconItems = useMemo<PlatformIconOption[]>(() => {
     const coreKeys: CatalogFilterKey[] = [
       'all',
+      'free',
       'premium',
       'premium_vpn',
       'subscriptions',
@@ -150,11 +151,12 @@ export function NewOrderPage() {
     const hasNewUpdated = enabledServices.some((s) => serviceMatchesFilter(s, 'new_updated'));
     const hasOther = enabledServices.some((s) => serviceMatchesFilter(s, 'other'));
     const keys: CatalogFilterKey[] = [...coreKeys];
-    if (hasNewUpdated) keys.splice(4, 0, 'new_updated');
+    if (hasNewUpdated) keys.splice(5, 0, 'new_updated');
     if (hasOther) keys.push('other');
 
     return keys.map((key) => {
       if (key === 'all') return { key: 'all', label: 'All Services' };
+      if (key === 'free') return { key: 'free', label: 'Free Services' };
       if (key === 'premium_vpn') return { key: 'premium_vpn', label: 'Premium VPNs' };
       if (key === 'subscriptions') return { key: 'subscriptions', label: 'Subscriptions' };
       const meta = CATALOG_GROUPS.find((g) => g.key === key);

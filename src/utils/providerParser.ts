@@ -1,5 +1,6 @@
 import type { OrderStatus, ServiceType } from '../types/smm.ts';
 import { mapUpstreamOrderStatus } from './autoPurchase.ts';
+import { safeSliceText } from './smm.ts';
 
 export interface NormalizedProviderUrlResult {
   ok: boolean;
@@ -535,7 +536,7 @@ export function buildServiceDetailsDescription(row: Record<string, unknown>): st
   maybeAppend('Link Example', row.link_example ?? row.example_link ?? row.sample_link, 'example');
 
   const combined = [rawDesc, ...extraLines].filter(Boolean).join('\n').trim();
-  return combined.slice(0, 1000);
+  return safeSliceText(combined, 1000);
 }
 
 function extractAvgTimeFromRow(row: Record<string, unknown>, description: string, name: string): string {
@@ -644,8 +645,8 @@ export function parseProviderServicesResponse(data: unknown): ParsedProviderServ
       const catObj = rawCategory as Record<string, unknown>;
       rawCategory = catObj.name ?? catObj.title ?? catObj.category ?? 'General';
     }
-    const category = String(rawCategory || 'General').trim().slice(0, 80) || 'General';
-    const name = String(rawName).trim().slice(0, 240);
+    const category = safeSliceText(String(rawCategory || 'General').trim(), 80) || 'General';
+    const name = safeSliceText(String(rawName).trim(), 240);
     if (!name) continue;
 
     const dripFeed = parseBooleanFlag(row.dripfeed ?? row.drip_feed ?? row.dripFeed ?? row.drip_feed_active);

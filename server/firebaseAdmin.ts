@@ -95,7 +95,7 @@ export const adminDb =
     ? getFirestore(app, databaseId)
     : getFirestore(app);
 
-export const ADMIN_SESSION_MAX_AGE_SECONDS = 12 * 60 * 60; // Default 12 hours
+export const ADMIN_SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60; // 7 days (1 week)
 
 export function getConfiguredOwnerEmail(): string {
   const envVal = process.env.OWNER_EMAIL || process.env.ADMIN_EMAIL || DEFAULT_OWNER_EMAIL;

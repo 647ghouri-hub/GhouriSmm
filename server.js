@@ -131,8 +131,8 @@ function isOwnerEmail(email, configuredOwnerEmail = DEFAULT_OWNER_EMAIL) {
   const ownerNorm = normalizeEmail(configuredOwnerEmail);
   return Boolean(norm && ownerNorm && norm === ownerNorm);
 }
-function resolveSessionMaxAgeSeconds(duration) {
-  return duration === "7d" ? 7 * 24 * 60 * 60 : 12 * 60 * 60;
+function resolveSessionMaxAgeSeconds(_duration) {
+  return 7 * 24 * 60 * 60;
 }
 function isSessionExpired(authTimeSeconds, nowSeconds, duration) {
   const maxAge = resolveSessionMaxAgeSeconds(duration);
@@ -208,7 +208,7 @@ var app = getApps().length ? getApp() : initializeApp(
 var adminAuth = getAuth(app);
 var databaseId = firebaseConfig.firestoreDatabaseId?.trim();
 var adminDb = databaseId && databaseId !== "(default)" ? getFirestore(app, databaseId) : getFirestore(app);
-var ADMIN_SESSION_MAX_AGE_SECONDS = 12 * 60 * 60;
+var ADMIN_SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
 function getConfiguredOwnerEmail() {
   const envVal = process.env.OWNER_EMAIL || process.env.ADMIN_EMAIL || DEFAULT_OWNER_EMAIL;
   return normalizeEmail(envVal) || DEFAULT_OWNER_EMAIL;
@@ -582,13 +582,12 @@ async function requireAdmin(req, res, next) {
     }
     const normEmail = (decoded.email || "").trim().toLowerCase();
     try {
-      const [settingsSnap, emailAdminSnap, uidAdminSnap] = await Promise.all([
-        adminDb.collection("settings").doc("site").get(),
+      const [emailAdminSnap, uidAdminSnap] = await Promise.all([
         normEmail ? adminDb.collection("admins").doc(normEmail).get() : Promise.resolve(null),
         adminDb.collection("admins").doc(decoded.uid).get()
       ]);
       const adminSnap = emailAdminSnap && emailAdminSnap.exists ? emailAdminSnap : uidAdminSnap;
-      const sessionDuration = settingsSnap.exists && settingsSnap.data()?.adminSessionDuration === "7d" ? "7d" : "12h";
+      const sessionDuration = "7d";
       const nowSeconds = Math.floor(Date.now() / 1e3);
       const authTime = decoded.auth_time || decoded.iat || 0;
       if (isSessionExpired(authTime, nowSeconds, sessionDuration)) {
@@ -633,11 +632,7 @@ async function requireAdmin(req, res, next) {
     } catch (err) {
       if (isIamPermissionError(err) && req.authToken) {
         try {
-          let sessionDuration = "12h";
-          const siteRest = await fetchFirestoreDocViaCallerToken("settings", "site", req.authToken).catch(() => null);
-          if (siteRest && siteRest.ok && siteRest.exists && siteRest.doc?.fields?.adminSessionDuration?.stringValue === "7d") {
-            sessionDuration = "7d";
-          }
+          const sessionDuration = "7d";
           const nowSeconds = Math.floor(Date.now() / 1e3);
           const authTime = decoded.auth_time || decoded.iat || 0;
           if (isSessionExpired(authTime, nowSeconds, sessionDuration)) {
@@ -891,6 +886,13 @@ function computeRefundAmount(charge, quantity, remains, status, alreadyRefunded 
 function detectPriceChange(oldProviderRate, newProviderRate) {
   if (!Number.isFinite(oldProviderRate) || !Number.isFinite(newProviderRate)) return false;
   return Math.abs(oldProviderRate - newProviderRate) >= 1e-4;
+}
+function safeSliceText(value, maxLen) {
+  if (!value || maxLen <= 0) return "";
+  if (value.length <= maxLen) return value;
+  const code = value.charCodeAt(maxLen - 1);
+  const end = code >= 55296 && code <= 56319 ? maxLen - 1 : maxLen;
+  return value.slice(0, end).trimEnd();
 }
 function computeResellerPrice(providerRate, marginPercent) {
   if (!Number.isFinite(providerRate) || providerRate < 0) return 0;
@@ -1369,7 +1371,7 @@ function buildServiceDetailsDescription(row) {
   maybeAppend("Quality", row.quality, "quality");
   maybeAppend("Link Example", row.link_example ?? row.example_link ?? row.sample_link, "example");
   const combined = [rawDesc, ...extraLines].filter(Boolean).join("\n").trim();
-  return combined.slice(0, 1e3);
+  return safeSliceText(combined, 1e3);
 }
 function extractAvgTimeFromRow(row, description, name) {
   const candidates = [
@@ -1459,8 +1461,8 @@ function parseProviderServicesResponse(data) {
       const catObj = rawCategory;
       rawCategory = catObj.name ?? catObj.title ?? catObj.category ?? "General";
     }
-    const category = String(rawCategory || "General").trim().slice(0, 80) || "General";
-    const name = String(rawName).trim().slice(0, 240);
+    const category = safeSliceText(String(rawCategory || "General").trim(), 80) || "General";
+    const name = safeSliceText(String(rawName).trim(), 240);
     if (!name) continue;
     const dripFeed = parseBooleanFlag(row.dripfeed ?? row.drip_feed ?? row.dripFeed ?? row.drip_feed_active);
     const description = buildServiceDetailsDescription(row);
@@ -2516,8 +2518,8 @@ var DEFAULT_SITE_SETTINGS = {
   siteName: "GhouriSmm",
   logoUrl: "",
   faviconUrl: "",
-  seoTitle: "GhouriSmm \u2014 Next-Gen SMM & Reseller Growth Panel",
-  seoDescription: "Scale social growth with GhouriSmm. Automated wholesale SMM services, transparent rates, real-time tracking, and API v2 fulfillment.",
+  seoTitle: "GhouriSMM \u2014 Global Cheap SMM Panel for USA, UK & Worldwide",
+  seoDescription: "GhouriSMM is the best SMM panel for USA, UK & worldwide growth. Buy Instagram followers, TikTok views & YouTube subscribers at cheap wholesale rates.",
   currency: "USD",
   currencySymbol: "$",
   currencyRates: { ...DEFAULT_CURRENCY_RATES },
@@ -2539,7 +2541,7 @@ var DEFAULT_SITE_SETTINGS = {
   whatsappNumber: "+92 341 7444212",
   maintenanceMode: false,
   maintenanceMessage: "We are completing scheduled fulfillment node upgrades. Existing orders continue processing automatically.",
-  adminSessionDuration: "12h",
+  adminSessionDuration: "7d",
   autoDisableOnLowBalance: false,
   autoDisableLossRisk: false,
   autoAdjustPriceOnRateIncrease: false,
@@ -3811,11 +3813,17 @@ async function ensureDefaultSettingsAndCatalog() {
     const existing = settingsSnap.data();
     const patch = {};
     if (existing?.siteName === "SocialPulse") patch.siteName = "GhouriSmm";
+    if (!existing?.seoTitle || existing?.seoTitle === "GhouriSmm \u2014 Next-Gen SMM & Reseller Growth Panel" || existing?.seoTitle === "SocialPulse \u2014 Next-Gen SMM & Reseller Growth Panel") {
+      patch.seoTitle = DEFAULT_SITE_SETTINGS.seoTitle;
+    }
+    if (!existing?.seoDescription || String(existing.seoDescription).startsWith("Enterprise-grade social media marketing panel") || String(existing.seoDescription).startsWith("Scale social growth with GhouriSmm.")) {
+      patch.seoDescription = DEFAULT_SITE_SETTINGS.seoDescription;
+    }
     if (existing?.supportEmail === "desk@socialpulse.io") patch.supportEmail = "desk@ghourismm.com";
     if (!existing?.currencySymbol) patch.currencySymbol = "$";
     if (!existing?.currencyRates) patch.currencyRates = DEFAULT_SITE_SETTINGS.currencyRates;
     if (!existing?.whatsappNumber) patch.whatsappNumber = DEFAULT_SITE_SETTINGS.whatsappNumber;
-    if (!existing?.adminSessionDuration) patch.adminSessionDuration = "12h";
+    if (existing?.adminSessionDuration !== "7d") patch.adminSessionDuration = "7d";
     if (existing?.autoApproveDeposits !== false) {
       patch.autoApproveDeposits = false;
     }
@@ -4308,14 +4316,10 @@ apiRouter.post("/auth/session", requireAuth, async (req, res) => {
     const decoded = req.authUser;
     const fallbackName = typeof req.body?.name === "string" ? req.body.name : void 0;
     const result = await ensureUserAndAdminBootstrap(decoded, fallbackName);
-    let sessionDuration = "12h";
+    const sessionDuration = "7d";
     if (result.iamAvailable) {
       await ensureDefaultSettingsAndCatalog().catch(() => {
       });
-      const settingsSnap = await adminDb.collection("settings").doc("site").get().catch(() => null);
-      if (settingsSnap?.exists && settingsSnap.data()?.adminSessionDuration === "7d") {
-        sessionDuration = "7d";
-      }
     }
     const authTime = decoded.auth_time || Math.floor(Date.now() / 1e3);
     const maxAgeSec = resolveSessionMaxAgeSeconds(sessionDuration);
@@ -5762,61 +5766,70 @@ apiRouter.post("/admin/services/import", requirePermission("manageServices"), as
     }
     const provName = String(provSnap.data().name);
     const existingServicesSnap = await adminDb.collection("services").get();
+    const existingByDocId = /* @__PURE__ */ new Map();
     let maxDisplayId = 1e3;
     let maxSortOrder = 0;
     for (const d of existingServicesSnap.docs) {
-      maxDisplayId = Math.max(maxDisplayId, Number(d.data().displayId) || 1e3);
-      maxSortOrder = Math.max(maxSortOrder, Number(d.data().sortOrder) || 0);
+      const data = d.data();
+      existingByDocId.set(d.id, data);
+      maxDisplayId = Math.max(maxDisplayId, Number(data.displayId) || 1e3);
+      maxSortOrder = Math.max(maxSortOrder, Number(data.sortOrder) || 0);
     }
-    const batch = adminDb.batch();
     let importedCount = 0;
-    for (const item of items) {
-      const rawDocId = `${providerId}_${item.providerServiceId}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
-      const rawSnap = await adminDb.collection("providerServices").doc(rawDocId).get().catch(() => null);
-      const rawData = rawSnap?.exists ? rawSnap.data() : null;
-      const providerRate = item.providerRatePer1000 !== void 0 ? Number(item.providerRatePer1000) : rawData ? Number(rawData.providerRatePer1000) : 0;
-      const sellRate = computeResellerPrice(providerRate, item.marginPercent);
-      const svcDocRef = adminDb.collection("services").doc(rawDocId);
-      const alreadyExists = existingServicesSnap.docs.some((d) => d.id === rawDocId);
-      if (!alreadyExists) {
-        maxDisplayId += 1;
-        maxSortOrder += 1;
+    for (let i = 0; i < items.length; i += 400) {
+      const chunk = items.slice(i, i + 400);
+      const batch = adminDb.batch();
+      for (const item of chunk) {
+        const rawDocId = `${providerId}_${item.providerServiceId}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
+        const rawSnap = await adminDb.collection("providerServices").doc(rawDocId).get().catch(() => null);
+        const rawData = rawSnap?.exists ? rawSnap.data() : null;
+        const providerRate = item.providerRatePer1000 !== void 0 ? Number(item.providerRatePer1000) : rawData ? Number(rawData.providerRatePer1000) : 0;
+        const sellRate = computeResellerPrice(providerRate, item.marginPercent);
+        const svcDocRef = adminDb.collection("services").doc(rawDocId);
+        const existingData = existingByDocId.get(rawDocId);
+        if (!existingData) {
+          maxDisplayId += 1;
+          maxSortOrder += 1;
+        }
+        const safeMin = Math.max(1, Math.floor(item.min ?? Number(rawData?.min || 1)));
+        const safeMax = Math.max(safeMin, Math.floor(item.max ?? Number(rawData?.max || safeMin)));
+        const safeCategory = safeSliceText((item.category || "General").trim(), 80) || "General";
+        const safeName = safeSliceText((item.name || `Service #${item.providerServiceId}`).trim(), 240);
+        const safeDesc = safeSliceText((item.description || String(rawData?.description || "")).trim(), 1e3);
+        batch.set(
+          svcDocRef,
+          {
+            id: rawDocId,
+            displayId: existingData ? Number(existingData.displayId) : maxDisplayId,
+            providerId,
+            providerName: provName,
+            providerServiceId: item.providerServiceId,
+            isManual: false,
+            category: safeCategory,
+            serviceType: item.serviceType || rawData?.serviceType || "Default",
+            name: safeName,
+            description: safeDesc,
+            providerRatePer1000: providerRate,
+            previousProviderRate: providerRate,
+            priceChanged: false,
+            marginPercent: item.marginPercent,
+            ratePer1000: sellRate,
+            min: safeMin,
+            max: safeMax,
+            avgTime: formatAvgTimeWithUnit(item.avgTime) || formatAvgTimeWithUnit(rawData?.avgTime) || "Not specified",
+            refill: item.refill !== void 0 ? Boolean(item.refill) : Boolean(rawData?.refill),
+            dripFeed: item.dripFeed !== void 0 ? Boolean(item.dripFeed) : Boolean(rawData?.dripFeed),
+            cancel: item.cancel !== void 0 ? Boolean(item.cancel) : Boolean(rawData?.cancel),
+            enabled: item.enabled,
+            sortOrder: existingData ? Number(existingData.sortOrder || maxSortOrder) : maxSortOrder,
+            updatedAt: FieldValue.serverTimestamp()
+          },
+          { merge: true }
+        );
+        importedCount += 1;
       }
-      const safeMin = Math.max(1, Math.floor(item.min ?? Number(rawData?.min || 1)));
-      const safeMax = Math.max(safeMin, Math.floor(item.max ?? Number(rawData?.max || safeMin)));
-      batch.set(
-        svcDocRef,
-        {
-          id: rawDocId,
-          displayId: alreadyExists ? Number(existingServicesSnap.docs.find((d) => d.id === rawDocId).data().displayId) : maxDisplayId,
-          providerId,
-          providerName: provName,
-          providerServiceId: item.providerServiceId,
-          isManual: false,
-          category: item.category,
-          serviceType: item.serviceType || rawData?.serviceType || "Default",
-          name: item.name,
-          description: item.description || String(rawData?.description || ""),
-          providerRatePer1000: providerRate,
-          previousProviderRate: providerRate,
-          priceChanged: false,
-          marginPercent: item.marginPercent,
-          ratePer1000: sellRate,
-          min: safeMin,
-          max: safeMax,
-          avgTime: formatAvgTimeWithUnit(item.avgTime) || formatAvgTimeWithUnit(rawData?.avgTime) || "Not specified",
-          refill: item.refill !== void 0 ? Boolean(item.refill) : Boolean(rawData?.refill),
-          dripFeed: item.dripFeed !== void 0 ? Boolean(item.dripFeed) : Boolean(rawData?.dripFeed),
-          cancel: item.cancel !== void 0 ? Boolean(item.cancel) : Boolean(rawData?.cancel),
-          enabled: item.enabled,
-          sortOrder: alreadyExists ? Number(existingServicesSnap.docs.find((d) => d.id === rawDocId).data().sortOrder || maxSortOrder) : maxSortOrder,
-          updatedAt: FieldValue.serverTimestamp()
-        },
-        { merge: true }
-      );
-      importedCount += 1;
+      await batch.commit();
     }
-    await batch.commit();
     const updatedProvServices = await adminDb.collection("services").where("providerId", "==", providerId).get();
     await provSnap.ref.update({
       servicesCount: updatedProvServices.size,
@@ -7066,8 +7079,7 @@ async function startServer() {
         const pageUrl = escapeAttr(`${origin}${safePath}`);
         const ogImage = escapeAttr(`${origin}/og-cover.jpg`);
         let html = fs3.readFileSync(indexHtml, "utf8");
-        html = html.replace("</head>", `    <link rel="canonical" href="${pageUrl}" />
-  </head>`).replace('<meta property="og:url" content="/" />', `<meta property="og:url" content="${pageUrl}" />`).replace('<meta property="og:image" content="/og-cover.jpg" />', `<meta property="og:image" content="${ogImage}" />`).replace('<meta name="twitter:image" content="/og-cover.jpg" />', `<meta name="twitter:image" content="${ogImage}" />`);
+        html = html.replace(/<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i, `<link rel="canonical" href="${pageUrl}" />`).replace(/<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:url" content="${pageUrl}" />`).replace(/<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:image" content="${ogImage}" />`).replace(/<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:image" content="${ogImage}" />`);
         res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
         res.type("text/html").send(html);
       } else {

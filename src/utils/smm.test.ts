@@ -9,6 +9,7 @@ import {
   maskSecretKey,
   paginateItems,
   resolveEffectiveRate,
+  safeSliceText,
   validateOrderInput,
 } from './smm';
 import { resolveInitialTheme } from '../themes/themes';
@@ -156,4 +157,15 @@ test('resolveInitialTheme respects user choice, then admin default, then fallbac
   assert.equal(resolveInitialTheme(null, 'ocean'), 'ocean');
   assert.equal(resolveInitialTheme('unknown-id', 'emerald'), 'emerald');
   assert.equal(resolveInitialTheme(null, null), 'light-clean');
+});
+
+test('safeSliceText avoids splitting UTF-16 surrogate pairs', () => {
+  const input = 'TikTok » 𝐕𝐢𝐞𝐰𝐬 – 𝐑𝐞𝐚𝐥 𝐅𝐨𝐫 𝐘𝐨𝐮 [ 𝐒𝐩𝐨𝐧𝐬𝐨𝐫 𝐀𝐝𝐬 ] [ 𝐒𝐞𝐭 ]';
+  const sliced = safeSliceText(input, 80);
+  assert.ok(sliced.length <= 80);
+  const lastCode = sliced.charCodeAt(sliced.length - 1);
+  assert.equal(lastCode >= 0xd800 && lastCode <= 0xdbff, false);
+  assert.equal(safeSliceText('short', 80), 'short');
+  assert.equal(safeSliceText('a😀b', 2), 'a');
+  assert.equal(safeSliceText('a😀b', 3), 'a😀');
 });

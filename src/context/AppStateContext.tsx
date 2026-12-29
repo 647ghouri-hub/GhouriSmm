@@ -44,7 +44,7 @@ import {
   getCurrencyDefinition,
   type SupportedCurrencyCode,
 } from '../utils/currency';
-import { computeResellerPrice, detectPriceChange, roundCurrency } from '../utils/smm';
+import { computeResellerPrice, detectPriceChange, roundCurrency, safeSliceText } from '../utils/smm';
 import { isServiceLossRisk, mapUpstreamOrderStatus } from '../utils/autoPurchase';
 import { formatAvgTimeWithUnit } from '../utils/providerParser';
 import type {
@@ -495,7 +495,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const adminRole = authRole;
   const adminPermissions = authPermissions;
 
-  const [sessionDuration, setSessionDuration] = useState<'12h' | '7d'>('12h');
+  const [sessionDuration, setSessionDuration] = useState<'12h' | '7d'>('7d');
   const [adminSessionExpired, setAdminSessionExpired] = useState(false);
   const [iamErrorBanner, setIamErrorBanner] = useState<string | null>(null);
 
@@ -643,7 +643,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       (snap) => {
         if (!snap.exists()) return;
         const d = snap.data();
-        const dur: '12h' | '7d' = d.adminSessionDuration === '7d' ? '7d' : '12h';
+        const dur: '12h' | '7d' = '7d';
         setSessionDuration(dur);
         const rawPm = (d.paymentMethods || {}) as Record<string, unknown>;
         const rawInst = (d.manualPaymentInstructions || {}) as Record<string, unknown>;
@@ -834,8 +834,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   // Public categories listener (all for admin, enabled for public)
   useEffect(() => {
     const q = isAdmin
-      ? query(collection(db, 'categories'), limit(100))
-      : query(collection(db, 'categories'), where('enabled', '==', true), limit(100));
+      ? query(collection(db, 'categories'), limit(500))
+      : query(collection(db, 'categories'), where('enabled', '==', true), limit(500));
 
     const unsub = onSnapshot(
       q,
@@ -868,8 +868,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   // Public services subscription (replaced with full admin subscription when isAdmin)
   useEffect(() => {
     const q = isAdmin
-      ? query(collection(db, 'services'), limit(500))
-      : query(collection(db, 'services'), where('enabled', '==', true), limit(500));
+      ? query(collection(db, 'services'), limit(10000))
+      : query(collection(db, 'services'), where('enabled', '==', true), limit(10000));
 
     const unsub = onSnapshot(
       q,
@@ -2217,7 +2217,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     ) => {
       try {
         const prov = providers.find((p) => p.id === providerId);
-        const provName = (prov?.name || 'Provider').trim().slice(0, 120) || 'Provider';
+        const provName = safeSliceText((prov?.name || 'Provider').trim(), 120) || 'Provider';
 
         const existingByDocId = new Map<string, SmmService>();
         let maxDisplayId = 1000;
@@ -2251,8 +2251,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             const safeMin = Math.max(1, Math.floor(Number(item.min) || 1));
             const safeMax = Math.max(safeMin, Math.floor(Number(item.max) || safeMin));
             const safeType: ServiceType = VALID_TYPES.includes(item.serviceType) ? item.serviceType : 'Default';
-            const safeCategory = (item.category || 'General').trim().slice(0, 80) || 'General';
-            const safeName = (item.name || `Service #${item.providerServiceId}`).trim().slice(0, 240);
+            const safeCategory = safeSliceText((item.category || 'General').trim(), 80) || 'General';
+            const safeName = safeSliceText((item.name || `Service #${item.providerServiceId}`).trim(), 240);
 
             batch.set(
               doc(db, 'services', rawDocId),
@@ -2266,7 +2266,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
                 category: safeCategory,
                 serviceType: safeType,
                 name: safeName,
-                description: (item.description || '').trim().slice(0, 1000),
+                description: safeSliceText((item.description || '').trim(), 1000),
                 providerRatePer1000: providerRate,
                 previousProviderRate: providerRate,
                 priceChanged: false,
@@ -2388,7 +2388,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             const prevStoredAvgTime = String(svc.rawAvgTime ?? svc.avgTime ?? '').trim();
             const avgTimeChanged = nextAvgTime !== prevStoredAvgTime;
 
-            const nextDesc = String(upstream.description || '').trim().slice(0, 1000);
+            const nextDesc = safeSliceText(String(upstream.description || '').trim(), 1000);
             const descChanged = Boolean(nextDesc && nextDesc !== String(svc.description || '').trim());
 
             const refillChanged = Boolean(upstream.refill) !== Boolean(svc.refill);
@@ -2722,18 +2722,21 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         showToast('success', 'Bulk action applied', `Updated ${serviceDocIds.length} services.`);
       } catch {
         try {
-          const batch = writeBatch(db);
-          serviceDocIds.forEach((id, idx) => {
-            const ref = doc(db, 'services', id);
-            if (action === 'enable') batch.update(ref, { enabled: true, updatedAt: serverTimestamp() });
-            else if (action === 'disable') batch.update(ref, { enabled: false, updatedAt: serverTimestamp() });
-            else if (action === 'delete') batch.delete(ref);
-            else if (action === 'category' && extra?.category)
-              batch.update(ref, { category: extra.category, updatedAt: serverTimestamp() });
-            else if (action === 'reorder')
-              batch.update(ref, { sortOrder: idx + 1, updatedAt: serverTimestamp() });
-          });
-          await batch.commit();
+          for (let i = 0; i < serviceDocIds.length; i += 400) {
+            const batch = writeBatch(db);
+            const chunk = serviceDocIds.slice(i, i + 400);
+            chunk.forEach((id, offset) => {
+              const ref = doc(db, 'services', id);
+              if (action === 'enable') batch.update(ref, { enabled: true, updatedAt: serverTimestamp() });
+              else if (action === 'disable') batch.update(ref, { enabled: false, updatedAt: serverTimestamp() });
+              else if (action === 'delete') batch.delete(ref);
+              else if (action === 'category' && extra?.category)
+                batch.update(ref, { category: safeSliceText(extra.category.trim(), 80), updatedAt: serverTimestamp() });
+              else if (action === 'reorder')
+                batch.update(ref, { sortOrder: i + offset + 1, updatedAt: serverTimestamp() });
+            });
+            await batch.commit();
+          }
           showToast('success', 'Bulk action applied', `Updated ${serviceDocIds.length} services.`);
         } catch (err2) {
           showToast('error', 'Bulk action failed', err2 instanceof Error ? err2.message : String(err2));
@@ -2761,6 +2764,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       try {
         const id = `svc_man_${Date.now()}`;
         const maxDisplay = services.reduce((m, s) => Math.max(m, s.id || 1000), 1000);
+        const maxSortOrder = services.reduce((m, s) => Math.max(m, s.sortOrder || 0), 0);
         const cleanMin = Math.max(1, Math.floor(Number(payload.min || 1)));
         const cleanMax = Math.max(cleanMin, Math.floor(Number(payload.max || cleanMin)));
         const cleanRate = Math.max(0, Number(payload.ratePer1000 || 0));
@@ -2771,10 +2775,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           providerName: 'Manual Fulfillment',
           providerServiceId: `manual_${maxDisplay + 1}`,
           isManual: true,
-          category: (payload.category || 'Instagram').trim().slice(0, 80) || 'Instagram',
+          category: safeSliceText((payload.category || 'Instagram').trim(), 80) || 'Instagram',
           serviceType: payload.serviceType,
-          name: payload.name.trim().slice(0, 240) || `Manual Service ${maxDisplay + 1}`,
-          description: payload.description.trim().slice(0, 1000),
+          name: safeSliceText(payload.name.trim(), 240) || `Manual Service ${maxDisplay + 1}`,
+          description: safeSliceText(payload.description.trim(), 1000),
           providerRatePer1000: cleanRate,
           marginPercent: 0,
           ratePer1000: cleanRate,
@@ -2785,7 +2789,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           dripFeed: Boolean(payload.dripFeed),
           cancel: Boolean(payload.cancel),
           enabled: Boolean(payload.enabled),
-          sortOrder: services.length + 1,
+          sortOrder: maxSortOrder + 1,
           updatedAt: serverTimestamp(),
         });
         showToast('success', 'Manual service created', `${payload.name} added to catalog.`);
@@ -2816,11 +2820,14 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     async (orderedDocIds: string[]) => {
       if (orderedDocIds.length === 0) return false;
       try {
-        const batch = writeBatch(db);
-        orderedDocIds.forEach((id, index) => {
-          batch.update(doc(db, 'services', id), { sortOrder: index + 1, updatedAt: serverTimestamp() });
-        });
-        await batch.commit();
+        for (let i = 0; i < orderedDocIds.length; i += 400) {
+          const batch = writeBatch(db);
+          const chunk = orderedDocIds.slice(i, i + 400);
+          chunk.forEach((id, offset) => {
+            batch.update(doc(db, 'services', id), { sortOrder: i + offset + 1, updatedAt: serverTimestamp() });
+          });
+          await batch.commit();
+        }
         showToast('success', 'Service order saved');
         return true;
       } catch (err) {

@@ -523,7 +523,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   maintenanceMode: false,
   maintenanceMessage:
     'We are completing scheduled fulfillment node upgrades. Existing orders continue processing automatically.',
-  adminSessionDuration: '12h',
+  adminSessionDuration: '7d',
   autoDisableOnLowBalance: false,
   autoDisableLossRisk: false,
   autoAdjustPriceOnRateIncrease: false,

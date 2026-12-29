@@ -230,6 +230,14 @@ export function maskSecretKey(rawKey: string): string {
   return `${trimmed.slice(0, 4)}****${trimmed.slice(-4)}`;
 }
 
+export function safeSliceText(value: string, maxLen: number): string {
+  if (!value || maxLen <= 0) return '';
+  if (value.length <= maxLen) return value;
+  const code = value.charCodeAt(maxLen - 1);
+  const end = code >= 0xd800 && code <= 0xdbff ? maxLen - 1 : maxLen;
+  return value.slice(0, end).trimEnd();
+}
+
 export function filterServices(
   services: SmmService[],
   query: string,

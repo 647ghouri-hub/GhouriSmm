@@ -1,11 +1,12 @@
 import React from 'react';
-import { CreditCard, Crown, Globe, Layers, ShieldCheck, Sparkles } from 'lucide-react';
+import { CreditCard, Crown, Gift, Globe, Layers, ShieldCheck, Sparkles } from 'lucide-react';
 import type { PlatformId } from '../../types/smm';
 import type { CatalogFilterKey } from '../../utils/catalog';
 
 function normalizeKey(value: string): string {
   const lower = String(value || '').trim().toLowerCase();
   if (lower === 'all') return 'all';
+  if (lower === 'free' || (/\bfree\b/.test(lower) && !lower.includes('spotify'))) return 'free';
   if (lower === 'premium_vpn' || lower.includes('vpn')) return 'premium_vpn';
   if (lower === 'subscriptions' || lower.includes('subscrip')) return 'subscriptions';
   if (lower.includes('premium') || lower.includes('vip')) return 'premium';
@@ -34,6 +35,17 @@ export function BrandIcon({
       return (
         <span className={`inline-flex items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--primary)] shrink-0 ${className}`}>
           <Globe className="w-[62%] h-[62%]" />
+        </span>
+      );
+
+    case 'free':
+      return (
+        <span
+          className={`inline-flex items-center justify-center rounded-lg shrink-0 ${className}`}
+          style={{ background: 'linear-gradient(135deg, #10B981 0%, #0D9488 100%)', color: '#FFFFFF' }}
+          aria-hidden="true"
+        >
+          <Gift className="w-[62%] h-[62%]" />
         </span>
       );
 
