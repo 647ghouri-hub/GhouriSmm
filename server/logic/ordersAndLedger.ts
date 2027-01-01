@@ -1208,7 +1208,7 @@ export async function syncAllProviderCatalogsAndPrices(params?: {
   const settingsSnap = await adminDb.collection('settings').doc('site').get();
   const sData = settingsSnap.data() || {};
   const autoDisableLossRisk = Boolean(sData.autoDisableLossRisk);
-  const autoAdjustPrice = sData.autoAdjustPriceOnRateIncrease !== false;
+  const autoAdjustPrice = true;
 
   const provSnap = await adminDb.collection('providers').where('enabled', '==', true).get();
   let checkedProviders = 0;

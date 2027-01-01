@@ -37,9 +37,6 @@ export function AdminSettingsPage() {
   const [maintenanceMessage, setMaintenanceMessage] = useState(siteSettings.maintenanceMessage);
   const [autoDisableOnLowBalance, setAutoDisableOnLowBalance] = useState(siteSettings.autoDisableOnLowBalance);
   const [autoDisableLossRisk, setAutoDisableLossRisk] = useState(siteSettings.autoDisableLossRisk);
-  const [autoAdjustPriceOnRateIncrease, setAutoAdjustPriceOnRateIncrease] = useState(
-    siteSettings.autoAdjustPriceOnRateIncrease
-  );
   const [providerBalanceCacheSeconds, setProviderBalanceCacheSeconds] = useState(
     String(siteSettings.providerBalanceCacheSeconds ?? 45)
   );
@@ -76,7 +73,6 @@ export function AdminSettingsPage() {
     setMaintenanceMessage(siteSettings.maintenanceMessage);
     setAutoDisableOnLowBalance(siteSettings.autoDisableOnLowBalance);
     setAutoDisableLossRisk(siteSettings.autoDisableLossRisk);
-    setAutoAdjustPriceOnRateIncrease(siteSettings.autoAdjustPriceOnRateIncrease);
     setProviderBalanceCacheSeconds(String(siteSettings.providerBalanceCacheSeconds ?? 45));
     setAutoApproveMaxAmount(String(siteSettings.autoApproveMaxAmount ?? 0));
     setPaymentMethods(siteSettings.paymentMethods);
@@ -124,7 +120,7 @@ export function AdminSettingsPage() {
       ...(adminRole === 'owner' ? { adminSessionDuration: '7d' as const } : {}),
       autoDisableOnLowBalance,
       autoDisableLossRisk,
-      autoAdjustPriceOnRateIncrease,
+      autoAdjustPriceOnRateIncrease: true,
       providerBalanceCacheSeconds: Math.min(60, Math.max(30, Number(providerBalanceCacheSeconds) || 45)),
       autoApproveDeposits: false,
       autoApproveMaxAmount: Math.max(0, Number(autoApproveMaxAmount) || 0),
@@ -586,7 +582,7 @@ export function AdminSettingsPage() {
             <input
               id="adm-min-dep"
               type="number"
-              step="0.50"
+              step="any"
               min="0"
               value={minDeposit}
               onChange={(e) => setMinDeposit(e.target.value)}
@@ -600,6 +596,7 @@ export function AdminSettingsPage() {
             <input
               id="adm-margin"
               type="number"
+              step="any"
               min="0"
               value={globalMarginPercent}
               onChange={(e) => setGlobalMarginPercent(e.target.value)}
@@ -627,7 +624,7 @@ export function AdminSettingsPage() {
                 <input
                   id={`rate-${c.code}`}
                   type="number"
-                  step="0.01"
+                  step="any"
                   min="0.0001"
                   value={currencyRates[c.code] ?? c.defaultRateFromUsd}
                   onChange={(e) => {
@@ -845,15 +842,16 @@ export function AdminSettingsPage() {
               className="w-4 h-4 accent-[var(--primary)]"
             />
           </label>
-          <label className="flex items-center justify-between gap-3 text-xs cursor-pointer">
+          <label className="flex items-center justify-between gap-3 text-xs">
             <div>
               <div className="font-medium text-[var(--text)]">Auto-adjust sell rate on provider price change (up or down)</div>
-              <div className="text-[var(--text-muted)]">Automatically recalculates sell prices keeping each service's margin % whenever a provider raises or lowers rates</div>
+              <div className="text-[var(--text-muted)]">Always ON — automatically recalculates sell prices keeping each service's margin % whenever a provider raises or lowers rates to prevent Loss Risk</div>
             </div>
             <input
               type="checkbox"
-              checked={autoAdjustPriceOnRateIncrease}
-              onChange={(e) => setAutoAdjustPriceOnRateIncrease(e.target.checked)}
+              checked={true}
+              disabled
+              readOnly
               className="w-4 h-4 accent-[var(--primary)]"
             />
           </label>
