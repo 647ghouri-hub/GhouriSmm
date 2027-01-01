@@ -257,6 +257,7 @@ export interface AdminUser {
   ordersCount: number;
   status: 'Active' | 'Suspended';
   joinedAt: string;
+  joinedAtMs?: number;
   tier: 'Standard' | 'Reseller' | 'VIP';
   customRates?: Record<string, number>;
   apiKeyMasked?: string;

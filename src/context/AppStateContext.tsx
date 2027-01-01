@@ -1383,23 +1383,26 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         const usersSub = onSnapshot(
           query(collection(db, 'users'), limit(250)),
           (snap) => {
-            const list: AdminUser[] = snap.docs.map((d) => {
-              const x = d.data();
-              return {
-                id: d.id,
-                name: String(x.name || ''),
-                email: String(x.email || ''),
-                role: (x.role as AdminRole) || 'user',
-                balance: Number(x.balance || 0),
-                totalSpent: Number(x.totalSpent || 0),
-                ordersCount: Number(x.ordersCount || 0),
-                status: (x.status as 'Active' | 'Suspended') || 'Active',
-                joinedAt: formatTs(x.createdAt),
-                tier: (x.tier as 'Standard' | 'Reseller' | 'VIP') || 'Standard',
-                customRates: (x.customRates as Record<string, number>) || {},
-                apiKeyMasked: x.apiKeyMasked ? String(x.apiKeyMasked) : undefined,
-              };
-            });
+            const list: AdminUser[] = snap.docs
+              .map((d) => {
+                const x = d.data();
+                return {
+                  id: d.id,
+                  name: String(x.name || ''),
+                  email: String(x.email || ''),
+                  role: (x.role as AdminRole) || 'user',
+                  balance: Number(x.balance || 0),
+                  totalSpent: Number(x.totalSpent || 0),
+                  ordersCount: Number(x.ordersCount || 0),
+                  status: (x.status as 'Active' | 'Suspended') || 'Active',
+                  joinedAt: formatTs(x.createdAt),
+                  joinedAtMs: extractTsMs(x.createdAt),
+                  tier: (x.tier as 'Standard' | 'Reseller' | 'VIP') || 'Standard',
+                  customRates: (x.customRates as Record<string, number>) || {},
+                  apiKeyMasked: x.apiKeyMasked ? String(x.apiKeyMasked) : undefined,
+                };
+              })
+              .sort((a, b) => (b.joinedAtMs || 0) - (a.joinedAtMs || 0) || b.joinedAt.localeCompare(a.joinedAt));
             setUsers(list);
           },
           (err) => console.warn('[admin users snapshot]', err.message)

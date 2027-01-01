@@ -17,13 +17,13 @@ const PLATFORM_TABS: Array<{ key: CatalogFilterKey; label: string }> = [
   { key: 'free', label: 'Free Services' },
   { key: 'premium', label: 'Premium' },
   { key: 'premium_vpn', label: 'Premium VPNs' },
-  { key: 'subscriptions', label: 'Subscriptions' },
-  { key: 'instagram', label: 'Instagram' },
   { key: 'tiktok', label: 'TikTok' },
-  { key: 'youtube', label: 'YouTube' },
+  { key: 'instagram', label: 'Instagram' },
   { key: 'facebook', label: 'Facebook' },
+  { key: 'youtube', label: 'YouTube' },
   { key: 'telegram', label: 'Telegram' },
   { key: 'whatsapp', label: 'WhatsApp' },
+  { key: 'subscriptions', label: 'Subscriptions' },
   { key: 'other', label: 'Other' },
   { key: 'all', label: 'All' },
 ];
@@ -73,7 +73,7 @@ export function PublicServicesPage() {
     if (selectedTab && availableTabs.some((t) => t.key === selectedTab)) {
       return selectedTab;
     }
-    const preferredOrder: CatalogFilterKey[] = ['free', 'instagram', 'tiktok', 'youtube', 'facebook', 'premium', 'all'];
+    const preferredOrder: CatalogFilterKey[] = ['free', 'tiktok', 'instagram', 'facebook', 'youtube', 'all'];
     for (const key of preferredOrder) {
       if (availableTabs.some((t) => t.key === key)) return key;
     }

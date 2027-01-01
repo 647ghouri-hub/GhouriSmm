@@ -22,6 +22,7 @@ import {
   buildRealCategoryOptions,
   CATALOG_GROUPS,
   detectPlatformGroup,
+  getDisplayCategoryName,
   getServicesForExactCategory,
   isPremiumService,
   serviceMatchesFilter,
@@ -140,18 +141,18 @@ export function NewOrderPage() {
       'free',
       'premium',
       'premium_vpn',
-      'subscriptions',
-      'facebook',
-      'instagram',
       'tiktok',
+      'instagram',
+      'facebook',
       'youtube',
       'telegram',
       'whatsapp',
+      'subscriptions',
     ];
     const hasNewUpdated = enabledServices.some((s) => serviceMatchesFilter(s, 'new_updated'));
     const hasOther = enabledServices.some((s) => serviceMatchesFilter(s, 'other'));
     const keys: CatalogFilterKey[] = [...coreKeys];
-    if (hasNewUpdated) keys.splice(5, 0, 'new_updated');
+    if (hasNewUpdated) keys.push('new_updated');
     if (hasOther) keys.push('other');
 
     return keys.map((key) => {
@@ -214,7 +215,7 @@ export function NewOrderPage() {
         ? 'premium'
         : detectPlatformGroup(preselected);
       setActivePlatform(targetPlatform);
-      setActiveCategory(String(preselected.category || '').trim());
+      setActiveCategory(getDisplayCategoryName(preselected));
       setServiceId(preselected.id);
     }
   }, [preselected]);
@@ -288,7 +289,8 @@ export function NewOrderPage() {
       (s) =>
         s.name.toLowerCase().includes(normalizedQuery) ||
         String(s.id).includes(normalizedQuery) ||
-        s.category.toLowerCase().includes(normalizedQuery)
+        s.category.toLowerCase().includes(normalizedQuery) ||
+        getDisplayCategoryName(s).toLowerCase().includes(normalizedQuery)
     );
   }, [normalizedQuery, categoryServices, enabledServices]);
 
@@ -397,7 +399,7 @@ export function NewOrderPage() {
             : detectPlatformGroup(nextSvc);
           setActivePlatform(targetPlatform);
         }
-        setActiveCategory(String(nextSvc.category || '').trim());
+        setActiveCategory(getDisplayCategoryName(nextSvc));
         setSearchQuery('');
       }
       if (nextSvc.serviceType === 'Package') {

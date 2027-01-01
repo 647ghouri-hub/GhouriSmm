@@ -5,9 +5,11 @@ import {
   buildRealCategoryOptions,
   compareCatalogServices,
   detectPlatformGroup,
+  getDisplayCategoryName,
   getPrimaryCatalogGroup,
   getServiceTypeSortRank,
   getServicesForExactCategory,
+  INSTAGRAM_TARGETED_CATEGORY,
   serviceMatchesFilter,
   shortenServiceName,
 } from './catalog.ts';
@@ -48,7 +50,7 @@ test('buildCatalogSections orders groups exactly as required and auto-places fut
   const sections = buildCatalogSections(list, 'all');
   assert.deepEqual(
     sections.map((s) => s.key),
-    ['premium', 'new_updated', 'facebook', 'instagram', 'tiktok', 'youtube', 'telegram', 'whatsapp', 'other']
+    ['tiktok', 'instagram', 'facebook', 'youtube', 'telegram', 'whatsapp', 'premium', 'new_updated', 'other']
   );
   assert.equal(getPrimaryCatalogGroup(list[8]), 'premium');
   assert.equal(getPrimaryCatalogGroup(list[7]), 'new_updated');
@@ -87,11 +89,17 @@ test('buildRealCategoryOptions keeps manual Premium first with crown icon and as
   ];
 
   const allCats = buildRealCategoryOptions(list, 'all');
-  assert.equal(allCats[0].name, 'Premium Services');
-  assert.equal(allCats[0].iconKey, 'premium');
+  const igReels = allCats.find((c) => c.name === 'Instagram Reels Views');
+  assert.ok(igReels);
+  assert.equal(igReels.iconKey, 'instagram');
   const premFb = allCats.find((c) => c.name === 'Premium Facebook Services');
   assert.ok(premFb);
   assert.equal(premFb.iconKey, 'facebook');
+  const manualPrem = allCats.find((c) => c.name === 'Premium Services');
+  assert.ok(manualPrem);
+  assert.equal(manualPrem.iconKey, 'premium');
+  assert.equal(allCats[0].name, 'Premium Services');
+  assert.ok(allCats.indexOf(manualPrem) < allCats.indexOf(premFb));
 
   const premiumOnlyCats = buildRealCategoryOptions(list, 'premium');
   assert.deepEqual(premiumOnlyCats.map((c) => c.name), ['Premium Services']);
@@ -115,7 +123,7 @@ test('shortenServiceName trims long names cleanly without overflowing', () => {
   assert.ok(long.endsWith('…'));
 });
 
-test('buildRealCategoryOptions pins Cheapest, Best, Premium VPN, Premium Services, and Subscriptions at the very top', () => {
+test('buildRealCategoryOptions pins Manual Premium and Premium VPN before core platforms and keeps Cheapest, Best, and Subscriptions at the end', () => {
   const list: SmmService[] = [
     makeService({ id: 1, category: 'Instagram Followers', name: 'IG Followers', sortOrder: 1 }),
     makeService({ id: 2, category: 'Premium Services', name: 'VIP Package', sortOrder: 50, isManual: true }),
@@ -129,15 +137,19 @@ test('buildRealCategoryOptions pins Cheapest, Best, Premium VPN, Premium Service
 
   const options = buildRealCategoryOptions(list, 'all');
   const ordered = options.map((c) => c.name);
-  assert.deepEqual(ordered.slice(0, 5), [
+  assert.deepEqual(ordered, [
+    'Premium Services',
+    'Premium VPN',
+    'Instagram Followers',
+    'Facebook Likes',
+    'Spotify Premium Plays',
     'Cheapest Services',
     'Best Services',
-    'Premium VPN',
-    'Premium Services',
     'Subscriptions',
   ]);
-  assert.equal(options[2].iconKey, 'premium_vpn');
-  assert.equal(options[4].iconKey, 'subscriptions');
+  assert.equal(options[ordered.indexOf('Premium Services')].iconKey, 'premium');
+  assert.equal(options[ordered.indexOf('Premium VPN')].iconKey, 'premium_vpn');
+  assert.equal(options[ordered.indexOf('Subscriptions')].iconKey, 'subscriptions');
   assert.equal(serviceMatchesFilter(list[2], 'premium_vpn'), true);
   assert.equal(serviceMatchesFilter(list[6], 'subscriptions'), true);
   assert.equal(serviceMatchesFilter(list[7], 'subscriptions'), false);
@@ -159,7 +171,7 @@ test('service ID 7710 (Free TikTok Views) is pinned at the very top', () => {
   const allCats = buildRealCategoryOptions(list, 'all');
   assert.equal(allCats[0].name, '100 FREE Views [ Limited Time ]');
   assert.equal(allCats[0].iconKey, 'tiktok');
-  assert.equal(allCats[1].name, '⭐Cheapest Service⭐');
+  assert.equal(allCats[1].name, 'TikTok Views');
 
   const tiktokCats = buildRealCategoryOptions(list, 'tiktok');
   assert.equal(tiktokCats[0].name, '100 FREE Views [ Limited Time ]');
@@ -180,7 +192,8 @@ test('free services filter pins 100 FREE Views (8197-8199) and FREE categories a
   const allCats = buildRealCategoryOptions(list, 'all');
   assert.equal(allCats[0].name, '100 FREE Views [ Limited Time ]');
   assert.equal(allCats[1].name, 'Free Services');
-  assert.equal(allCats[2].name, '⭐Cheapest Service⭐');
+  assert.equal(allCats[2].name, 'Spotify Free Plays');
+  assert.equal(allCats[3].name, '⭐Cheapest Service⭐');
 
   assert.equal(serviceMatchesFilter(list[1], 'free'), false);
   assert.equal(serviceMatchesFilter(list[2], 'free'), true);
@@ -235,3 +248,64 @@ test('services within each platform sort by Followers/Subscribers -> Watch Time 
   assert.equal(getServiceTypeSortRank(ytList[1]), 3);
   assert.equal(getServiceTypeSortRank(ytList[0]), 4);
 });
+
+test('merges platform Comments categories and Instagram Targeted Country Services with USA first', () => {
+  const list: SmmService[] = [
+    makeService({ id: 7710, category: '100 FREE Views [ Limited Time ]', name: 'TikTok Views', sortOrder: 1 }),
+    makeService({ id: 2, category: 'Premium Services', name: 'Manual VIP', sortOrder: 2, isManual: true }),
+    makeService({ id: 3, category: 'Premium VPN', name: 'NordVPN 12M', sortOrder: 3 }),
+    makeService({ id: 10, category: 'TikTok Custom Comments', name: 'TT Custom Comments', sortOrder: 10 }),
+    makeService({ id: 11, category: 'TikTok Random Comments', name: 'TT Random Comments', sortOrder: 11 }),
+    makeService({ id: 12, category: 'TikTok Emoji Comments', name: 'TT Emoji Comments', sortOrder: 12 }),
+    makeService({ id: 13, category: 'TikTok Views', name: 'TT Views', sortOrder: 13 }),
+    makeService({ id: 14, category: 'TikTok Shares', name: 'TT Shares', sortOrder: 14 }),
+    makeService({ id: 20, category: 'Instagram Followers Pakistan', name: 'IG PK Followers', sortOrder: 1 }),
+    makeService({ id: 21, category: 'Instagram Bangladesh Likes', name: 'IG BD Likes', sortOrder: 2 }),
+    makeService({ id: 22, category: 'Instagram Arab Followers', name: 'IG Arab Followers', sortOrder: 3 }),
+    makeService({ id: 23, category: 'Instagram USA Followers', name: 'IG USA Followers', sortOrder: 99 }),
+    makeService({ id: 24, category: 'Instagram Custom Comments', name: 'IG Custom Comments', sortOrder: 20 }),
+    makeService({ id: 25, category: 'Instagram Random Comments', name: 'IG Random Comments', sortOrder: 21 }),
+    makeService({ id: 26, category: 'Instagram Followers', name: 'IG Normal Followers', sortOrder: 30 }),
+    makeService({ id: 27, category: 'Instagram Likes', name: 'IG Normal Likes', sortOrder: 31 }),
+    makeService({ id: 28, category: 'Instagram Views', name: 'IG Normal Views', sortOrder: 32 }),
+    makeService({ id: 29, category: 'Instagram Saves', name: 'IG Saves', sortOrder: 33 }),
+    makeService({ id: 30, category: 'Instagram Followers', name: 'IG Targeted Brazil Followers', sortOrder: 4 }),
+    makeService({ id: 40, category: 'Facebook Likes', name: 'FB Likes', sortOrder: 40 }),
+    makeService({ id: 50, category: 'YouTube Views', name: 'YT Views', sortOrder: 50 }),
+    makeService({ id: 60, category: 'Subscriptions', name: 'Netflix 1 Month', sortOrder: 60 }),
+  ];
+
+  const allCats = buildRealCategoryOptions(list, 'all');
+  const names = allCats.map((c) => c.name);
+  assert.deepEqual(names, [
+    '100 FREE Views [ Limited Time ]',
+    'Premium Services',
+    'Premium VPN',
+    'TikTok Views',
+    'TikTok Comments',
+    'TikTok Shares',
+    'Instagram Followers',
+    'Instagram Likes',
+    'Instagram Views',
+    'Instagram Comments',
+    'Instagram Saves',
+    INSTAGRAM_TARGETED_CATEGORY,
+    'Facebook Likes',
+    'YouTube Views',
+    'Subscriptions',
+  ]);
+
+  assert.equal(getDisplayCategoryName(list[3]), 'TikTok Comments');
+  assert.equal(getDisplayCategoryName(list[8]), INSTAGRAM_TARGETED_CATEGORY);
+  assert.equal(getDisplayCategoryName(list[18]), INSTAGRAM_TARGETED_CATEGORY);
+
+  const ttComments = getServicesForExactCategory(list, 'tiktok', 'TikTok Comments');
+  assert.deepEqual(ttComments.map((s) => s.id), [10, 11, 12]);
+
+  const igComments = getServicesForExactCategory(list, 'instagram', 'Instagram Comments');
+  assert.deepEqual(igComments.map((s) => s.id), [24, 25]);
+
+  const igTargeted = getServicesForExactCategory(list, 'instagram', INSTAGRAM_TARGETED_CATEGORY);
+  assert.deepEqual(igTargeted.map((s) => s.id), [23, 20, 21, 22, 30]);
+});
+

@@ -30,12 +30,16 @@ export function AdminUsersPage() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return users;
-    return users.filter(
-      (u) =>
-        u.name.toLowerCase().includes(q) ||
-        u.email.toLowerCase().includes(q) ||
-        u.tier.toLowerCase().includes(q)
+    const list = q
+      ? users.filter(
+          (u) =>
+            u.name.toLowerCase().includes(q) ||
+            u.email.toLowerCase().includes(q) ||
+            u.tier.toLowerCase().includes(q)
+        )
+      : users;
+    return [...list].sort(
+      (a, b) => (b.joinedAtMs || 0) - (a.joinedAtMs || 0) || b.joinedAt.localeCompare(a.joinedAt)
     );
   }, [users, query]);
 
@@ -130,6 +134,13 @@ export function AdminUsersPage() {
         <span className="font-mono text-xs font-bold tabular-nums">
           {formatCurrency(u.balance, 2, siteSettings.currency, siteSettings.currencySymbol)}
         </span>
+      ),
+    },
+    {
+      key: 'joined',
+      header: 'Joined',
+      render: (u) => (
+        <span className="text-xs text-[var(--text-muted)] whitespace-nowrap">{u.joinedAt || '—'}</span>
       ),
     },
     {

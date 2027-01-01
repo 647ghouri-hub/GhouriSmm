@@ -20,26 +20,27 @@ export interface CatalogGroupMeta {
 }
 
 export const CATALOG_GROUPS: CatalogGroupMeta[] = [
-  { key: 'premium', label: 'Premium Services', shortLabel: 'Premium' },
-  { key: 'new_updated', label: 'New/Updated Services', shortLabel: 'New/Updated' },
-  { key: 'facebook', label: 'Facebook', shortLabel: 'Facebook' },
-  { key: 'instagram', label: 'Instagram', shortLabel: 'Instagram' },
   { key: 'tiktok', label: 'TikTok', shortLabel: 'TikTok' },
+  { key: 'instagram', label: 'Instagram', shortLabel: 'Instagram' },
+  { key: 'facebook', label: 'Facebook', shortLabel: 'Facebook' },
   { key: 'youtube', label: 'YouTube', shortLabel: 'YouTube' },
   { key: 'telegram', label: 'Telegram', shortLabel: 'Telegram' },
   { key: 'whatsapp', label: 'WhatsApp', shortLabel: 'WhatsApp' },
+  { key: 'premium', label: 'Premium Services', shortLabel: 'Premium' },
+  { key: 'new_updated', label: 'New/Updated Services', shortLabel: 'New/Updated' },
   { key: 'other', label: 'Other Services', shortLabel: 'Other' },
 ];
 
 export const MAIN_ICON_FILTERS: Array<{ key: CatalogFilterKey; label: string }> = [
   { key: 'all', label: 'All' },
-  { key: 'premium', label: 'Premium' },
-  { key: 'facebook', label: 'Facebook' },
-  { key: 'instagram', label: 'Instagram' },
+  { key: 'free', label: 'Free' },
   { key: 'tiktok', label: 'TikTok' },
+  { key: 'instagram', label: 'Instagram' },
+  { key: 'facebook', label: 'Facebook' },
   { key: 'youtube', label: 'YouTube' },
   { key: 'telegram', label: 'Telegram' },
   { key: 'whatsapp', label: 'WhatsApp' },
+  { key: 'premium', label: 'Premium' },
 ];
 
 const CHEAPEST_REGEX = /^[\s\p{Extended_Pictographic}\p{Symbol}\p{Punctuation}]*(cheapest|cheap)\s*(services?|smm|panel)?[\s\p{Extended_Pictographic}\p{Symbol}\p{Punctuation}]*$/iu;
@@ -87,16 +88,16 @@ export function getTopPriorityRank(
   const isSpotifyPremium =
     /\bspotify\s+premium\b/i.test(category) || /\bspotify\s+premium\b/i.test(name);
   const isExactTopPremiumCat = EXACT_TOP_PREMIUM_CAT_REGEX.test(category);
-  if (CHEAPEST_REGEX.test(category)) return 0;
-  if (BEST_REGEX.test(category)) return 1;
-  if (PREMIUM_VPN_REGEX.test(category)) return 2;
-  if (isExactTopPremiumCat && isManual) return 3;
-  if (SUBSCRIPTIONS_REGEX.test(category)) return 4;
-  if (PREMIUM_REGEX.test(category) && !isSpotifyPremium && isManual) return 5;
-  if (PREMIUM_VPN_REGEX.test(name)) return 2;
-  if (PREMIUM_REGEX.test(name) && !isSpotifyPremium && isManual) return 5;
-  if (SUBSCRIPTIONS_REGEX.test(name)) return 4;
-  return 99;
+  if (isExactTopPremiumCat && isManual) return 0;
+  if (PREMIUM_VPN_REGEX.test(category)) return 1;
+  if (PREMIUM_REGEX.test(category) && !isSpotifyPremium && isManual) return 0;
+  if (PREMIUM_VPN_REGEX.test(name)) return 1;
+  if (PREMIUM_REGEX.test(name) && !isSpotifyPremium && isManual) return 0;
+  if (CHEAPEST_REGEX.test(category)) return 100;
+  if (BEST_REGEX.test(category)) return 101;
+  if (SUBSCRIPTIONS_REGEX.test(category)) return 104;
+  if (SUBSCRIPTIONS_REGEX.test(name)) return 104;
+  return 2;
 }
 
 export function isPremiumVpnService(service: Pick<SmmService, 'category' | 'name'>): boolean {
@@ -161,12 +162,79 @@ const COMMENTS_REGEX = /\b(comments?|repl(?:y|ies))\b/i;
 const SHARES_REPOSTS_REGEX = /\b(shares?|reposts?|retweets?|forwards?)\b/i;
 const SAVES_REACTIONS_REGEX = /\b(saves?|saved|bookmarks?|reactions?|emoji\s*reactions?|favorites?|favourites?)\b/i;
 
+export const INSTAGRAM_TARGETED_CATEGORY = 'Instagram Targeted Country Services';
+
+const TARGETED_COUNTRY_REGEX =
+  /\b(targeted|country\s*target\w*|pakistan|pakistani|pak\b|bangladesh|bengali|arab|arabic|arabia|saudi|uae|dubai|usa|u\.s\.a\.?|united\s*states|american|uk|united\s*kingdom|british|india|indian|brazil|brazilian|turkey|turkish|russia|russian|europe|european|germany|german|france|french|italy|italian|spain|spanish|canada|canadian|nigeria|nigerian|indonesia|indonesian|philippines|egypt|egyptian|iran|iranian|iraq|morocco|korea|korean|japan|japanese|australia|mexic\w*|vietnam|thailand|malaysia|africa|african|asia|asian|latin)\b/i;
+
+const MERGED_COMMENTS_LABEL: Record<
+  'facebook' | 'instagram' | 'tiktok' | 'youtube' | 'telegram' | 'whatsapp' | 'other',
+  string
+> = {
+  tiktok: 'TikTok Comments',
+  instagram: 'Instagram Comments',
+  facebook: 'Facebook Comments',
+  youtube: 'YouTube Comments',
+  telegram: 'Telegram Comments',
+  whatsapp: 'WhatsApp Comments',
+  other: 'Comments',
+};
+
+export function isInstagramTargetedService(
+  service: Pick<SmmService, 'category' | 'name' | 'isManual' | 'providerId'> & { id?: number }
+): boolean {
+  if (
+    isFreeService(service) ||
+    isPremiumService(service) ||
+    isPremiumVpnService(service) ||
+    isSubscriptionService(service)
+  ) {
+    return false;
+  }
+  if (detectPlatformGroup(service) !== 'instagram') return false;
+  const cat = String(service.category || '').trim();
+  if (COMMENTS_REGEX.test(cat)) return false;
+  return TARGETED_COUNTRY_REGEX.test(cat) || /\btargeted\b/i.test(String(service.name || ''));
+}
+
+export function getDisplayCategoryName(
+  service: Pick<SmmService, 'category' | 'name' | 'isManual' | 'providerId'> & { id?: number }
+): string {
+  const rawCat = String(service.category || '').trim();
+  if (!rawCat) return '';
+  if (
+    isFreeService(service) ||
+    isPremiumService(service) ||
+    isPremiumVpnService(service) ||
+    isSubscriptionService(service)
+  ) {
+    return rawCat;
+  }
+  if (COMMENTS_REGEX.test(rawCat)) {
+    const platform = detectPlatformGroup(service);
+    return MERGED_COMMENTS_LABEL[platform];
+  }
+  if (isInstagramTargetedService(service)) {
+    return INSTAGRAM_TARGETED_CATEGORY;
+  }
+  return rawCat;
+}
+
 export function getServiceTypeSortRank(
   service: Pick<SmmService, 'category' | 'name'>
 ): number {
   const platform = detectPlatformGroup(service);
   const category = String(service.category || '').trim();
   const name = String(service.name || '').trim();
+
+  if (
+    platform === 'instagram' &&
+    (category === INSTAGRAM_TARGETED_CATEGORY ||
+      (!COMMENTS_REGEX.test(category) &&
+        (TARGETED_COUNTRY_REGEX.test(category) || /\btargeted\b/i.test(name))))
+  ) {
+    return 6;
+  }
 
   const matchYoutube = (text: string): number | null => {
     if (!text) return null;
@@ -194,7 +262,7 @@ export function getServiceTypeSortRank(
   if (platform === 'youtube') {
     return matchYoutube(category) ?? matchYoutube(name) ?? 7;
   }
-  return matchStandard(category) ?? matchStandard(name) ?? 6;
+  return matchStandard(category) ?? matchStandard(name) ?? 7;
 }
 
 export function getPrimaryCatalogGroup(
@@ -230,7 +298,7 @@ export function compareCatalogServices(a: SmmService, b: SmmService): number {
   const rb = getTopPriorityRank(b);
   if (ra !== rb) return ra - rb;
 
-  if (ra >= 99) {
+  if (ra === 2) {
     const ga = GROUP_RANK.get(detectPlatformGroup(a)) ?? CATALOG_GROUPS.length;
     const gb = GROUP_RANK.get(detectPlatformGroup(b)) ?? CATALOG_GROUPS.length;
     if (ga !== gb) return ga - gb;
@@ -238,6 +306,12 @@ export function compareCatalogServices(a: SmmService, b: SmmService): number {
     const ta = getServiceTypeSortRank(a);
     const tb = getServiceTypeSortRank(b);
     if (ta !== tb) return ta - tb;
+
+    if (ta === 6 && detectPlatformGroup(a) === 'instagram') {
+      const aUsa = /\b(usa|u\.s\.a\.?|united\s*states|american)\b/i.test(`${a.category} ${a.name}`) ? 0 : 1;
+      const bUsa = /\b(usa|u\.s\.a\.?|united\s*states|american)\b/i.test(`${b.category} ${b.name}`) ? 0 : 1;
+      if (aUsa !== bUsa) return aUsa - bUsa;
+    }
   }
 
   const sa = a.sortOrder ?? 0;
@@ -326,7 +400,7 @@ export function buildRealCategoryOptions(
   const buckets = new Map<string, SmmService[]>();
 
   for (const svc of matched) {
-    const rawCat = String(svc.category || '').trim();
+    const rawCat = getDisplayCategoryName(svc);
     if (!rawCat) continue;
     const list = buckets.get(rawCat);
     if (list) {
@@ -356,31 +430,33 @@ export function buildRealCategoryOptions(
       name: '',
       isManual: hasManual,
     });
-    const allTop = sorted.length > 0 && sorted.every((s) => getTopPriorityRank(s) < 99);
-    const topRank =
-      hasPinnedTop || catIsFree
-        ? -1
-        : catIsCheapest
-          ? 0
-          : catIsBest
-            ? 1
-            : catIsVpn
-              ? 2
-              : catIsExactTopPremium && hasManual
-                ? 3
-                : catIsSub
-                  ? 4
-                  : catRank < 99
-                    ? catRank
-                    : allTop
-                      ? Math.min(...sorted.map((s) => getTopPriorityRank(s)))
-                      : 99;
+    const allEndPinned = sorted.length > 0 && sorted.every((s) => getTopPriorityRank(s) >= 100);
     const categoryIsPremium =
       hasManual &&
       !catIsFree &&
       !catIsVpn &&
       !catIsSub &&
       sorted.some((s) => isPremiumService(s));
+    const topRank =
+      hasPinnedTop || catIsFree
+        ? -1
+        : catIsExactTopPremium && hasManual
+          ? 0
+          : catIsVpn
+            ? 1
+            : categoryIsPremium
+              ? 0
+              : catIsCheapest
+                ? 100
+                : catIsBest
+                  ? 101
+                  : catIsSub
+                    ? 104
+                    : catRank >= 100
+                      ? catRank
+                      : allEndPinned
+                        ? Math.min(...sorted.map((s) => getTopPriorityRank(s)))
+                        : 2;
 
     let iconKey: CatalogFilterKey;
     if (SOCIAL_PLATFORM_FILTERS.has(platformFilter)) {
@@ -432,10 +508,11 @@ export function buildRealCategoryOptions(
   }
 
   options.sort((a, b) => {
-    // 1. Free Services -> Cheapest -> Best -> Premium VPN -> Manual Premium -> Subscriptions
+    // 1. Free Services (-1) -> Manual Premium (0) -> Premium VPN (1) -> Core platforms (2) -> Extra/End (100+)
     if (a.topRank !== b.topRank) return a.topRank - b.topRank;
 
-    // 2. When viewing "all", keep catalog group order (Premium -> New/Updated -> FB -> IG -> TikTok -> YT -> TG -> WA -> Other)
+    // 2. When viewing "all", keep platform order:
+    //    TikTok -> Instagram -> Facebook -> YouTube -> Telegram -> WhatsApp -> Premium (manual) -> New/Updated -> Other
     if (platformFilter === 'all') {
       const ga = GROUP_RANK.get(a.iconKey as CatalogGroupKey) ?? CATALOG_GROUPS.length;
       const gb = GROUP_RANK.get(b.iconKey as CatalogGroupKey) ?? CATALOG_GROUPS.length;
@@ -443,9 +520,9 @@ export function buildRealCategoryOptions(
     }
 
     // 3. Within each normal platform group, order service types as requested:
-    //    Followers -> Likes -> Views -> Comments -> Shares/Reposts -> Saves/Reactions -> Other
+    //    Followers -> Likes -> Views -> Comments -> Shares/Reposts -> Saves/Reactions -> Targeted Country -> Other
     //    (YouTube: Subscribers -> Watch Time -> Likes -> Views -> Comments -> Shares/Reposts -> Saves/Reactions -> Other)
-    if (a.topRank >= 99) {
+    if (a.topRank === 2) {
       const ta = serviceTypeRankByCat.get(a.name) ?? 99;
       const tb = serviceTypeRankByCat.get(b.name) ?? 99;
       if (ta !== tb) return ta - tb;
@@ -467,7 +544,7 @@ export function getServicesForExactCategory(
   const target = String(categoryName || '').trim();
   if (!target) return [];
   const matched = services.filter(
-    (s) => serviceMatchesFilter(s, platformFilter) && String(s.category || '').trim() === target
+    (s) => serviceMatchesFilter(s, platformFilter) && getDisplayCategoryName(s) === target
   );
   return sortServicesByOrder(matched);
 }
