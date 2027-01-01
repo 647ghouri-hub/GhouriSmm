@@ -152,6 +152,51 @@ export function detectPlatformGroup(
   return matchText(service.category || '') ?? matchText(service.name || '') ?? 'other';
 }
 
+const YOUTUBE_SUBS_REGEX = /\b(subscribers?|subs?)\b/i;
+const YOUTUBE_WATCH_TIME_REGEX = /\b(watch\s*time|watch\s*hours?|4000\s*hours?|monetiz\w*\s*hours?|hours?\s*watch)\b/i;
+const FOLLOWERS_REGEX = /\b(followers?|members?|subscribers?|page\s*follow\w*|channel\s*members?|group\s*members?)\b/i;
+const LIKES_REGEX = /\b(likes?|hearts?|thumbs?\s*up|page\s*likes?|post\s*likes?)\b/i;
+const VIEWS_REGEX = /\b(views?|impressions?|reach|plays?|video\s*views?|reel\s*views?|story\s*views?)\b/i;
+const COMMENTS_REGEX = /\b(comments?|repl(?:y|ies))\b/i;
+const SHARES_REPOSTS_REGEX = /\b(shares?|reposts?|retweets?|forwards?)\b/i;
+const SAVES_REACTIONS_REGEX = /\b(saves?|saved|bookmarks?|reactions?|emoji\s*reactions?|favorites?|favourites?)\b/i;
+
+export function getServiceTypeSortRank(
+  service: Pick<SmmService, 'category' | 'name'>
+): number {
+  const platform = detectPlatformGroup(service);
+  const category = String(service.category || '').trim();
+  const name = String(service.name || '').trim();
+
+  const matchYoutube = (text: string): number | null => {
+    if (!text) return null;
+    if (YOUTUBE_SUBS_REGEX.test(text)) return 0;
+    if (YOUTUBE_WATCH_TIME_REGEX.test(text)) return 1;
+    if (LIKES_REGEX.test(text)) return 2;
+    if (VIEWS_REGEX.test(text)) return 3;
+    if (COMMENTS_REGEX.test(text)) return 4;
+    if (SHARES_REPOSTS_REGEX.test(text)) return 5;
+    if (SAVES_REACTIONS_REGEX.test(text)) return 6;
+    return null;
+  };
+
+  const matchStandard = (text: string): number | null => {
+    if (!text) return null;
+    if (FOLLOWERS_REGEX.test(text)) return 0;
+    if (LIKES_REGEX.test(text)) return 1;
+    if (VIEWS_REGEX.test(text)) return 2;
+    if (COMMENTS_REGEX.test(text)) return 3;
+    if (SHARES_REPOSTS_REGEX.test(text)) return 4;
+    if (SAVES_REACTIONS_REGEX.test(text)) return 5;
+    return null;
+  };
+
+  if (platform === 'youtube') {
+    return matchYoutube(category) ?? matchYoutube(name) ?? 7;
+  }
+  return matchStandard(category) ?? matchStandard(name) ?? 6;
+}
+
 export function getPrimaryCatalogGroup(
   service: Pick<SmmService, 'category' | 'name' | 'priceChanged' | 'isManual' | 'providerId'> & { id?: number }
 ): CatalogGroupKey {
@@ -180,20 +225,32 @@ export interface GroupedCatalogSection {
   services: SmmService[];
 }
 
+export function compareCatalogServices(a: SmmService, b: SmmService): number {
+  const ra = getTopPriorityRank(a);
+  const rb = getTopPriorityRank(b);
+  if (ra !== rb) return ra - rb;
+
+  if (ra >= 99) {
+    const ga = GROUP_RANK.get(detectPlatformGroup(a)) ?? CATALOG_GROUPS.length;
+    const gb = GROUP_RANK.get(detectPlatformGroup(b)) ?? CATALOG_GROUPS.length;
+    if (ga !== gb) return ga - gb;
+
+    const ta = getServiceTypeSortRank(a);
+    const tb = getServiceTypeSortRank(b);
+    if (ta !== tb) return ta - tb;
+  }
+
+  const sa = a.sortOrder ?? 0;
+  const sb = b.sortOrder ?? 0;
+  if (sa !== sb && (sa !== 0 || sb !== 0)) return sa - sb;
+  return a.id - b.id;
+}
+
 export function buildCatalogSections(
   services: SmmService[],
   filter: CatalogFilterKey = 'all'
 ): GroupedCatalogSection[] {
-  const sortItems = (list: SmmService[]) =>
-    [...list].sort((a, b) => {
-      const ra = getTopPriorityRank(a);
-      const rb = getTopPriorityRank(b);
-      if (ra !== rb) return ra - rb;
-      const sa = a.sortOrder ?? 0;
-      const sb = b.sortOrder ?? 0;
-      if (sa !== sb && (sa !== 0 || sb !== 0)) return sa - sb;
-      return a.id - b.id;
-    });
+  const sortItems = (list: SmmService[]) => [...list].sort(compareCatalogServices);
 
   if (filter !== 'all') {
     const matched = sortItems(services.filter((s) => serviceMatchesFilter(s, filter)));
@@ -258,15 +315,7 @@ const SOCIAL_PLATFORM_FILTERS = new Set<CatalogFilterKey>([
 ]);
 
 function sortServicesByOrder(list: SmmService[]): SmmService[] {
-  return [...list].sort((a, b) => {
-    const ra = getTopPriorityRank(a);
-    const rb = getTopPriorityRank(b);
-    if (ra !== rb) return ra - rb;
-    const sa = a.sortOrder ?? 0;
-    const sb = b.sortOrder ?? 0;
-    if (sa !== sb && (sa !== 0 || sb !== 0)) return sa - sb;
-    return a.id - b.id;
-  });
+  return [...list].sort(compareCatalogServices);
 }
 
 export function buildRealCategoryOptions(
@@ -288,6 +337,7 @@ export function buildRealCategoryOptions(
   }
 
   const options: RealCategoryOption[] = [];
+  const serviceTypeRankByCat = new Map<string, number>();
 
   for (const [name, list] of buckets.entries()) {
     const sorted = sortServicesByOrder(list);
@@ -365,6 +415,11 @@ export function buildRealCategoryOptions(
       }
     }
 
+    const serviceTypeRank = getServiceTypeSortRank({
+      category: name,
+      name: firstSvc?.name || '',
+    });
+
     options.push({
       name,
       iconKey,
@@ -373,10 +428,11 @@ export function buildRealCategoryOptions(
       count: sorted.length,
       firstSortOrder,
     });
+    serviceTypeRankByCat.set(name, serviceTypeRank);
   }
 
   options.sort((a, b) => {
-    // 1. Cheapest Services -> Best Services -> Premium VPN -> Premium Services -> Subscriptions always appear at the very top
+    // 1. Free Services -> Cheapest -> Best -> Premium VPN -> Manual Premium -> Subscriptions
     if (a.topRank !== b.topRank) return a.topRank - b.topRank;
 
     // 2. When viewing "all", keep catalog group order (Premium -> New/Updated -> FB -> IG -> TikTok -> YT -> TG -> WA -> Other)
@@ -386,7 +442,16 @@ export function buildRealCategoryOptions(
       if (ga !== gb) return ga - gb;
     }
 
-    // 3. Respect DB ordering, then alphabetical
+    // 3. Within each normal platform group, order service types as requested:
+    //    Followers -> Likes -> Views -> Comments -> Shares/Reposts -> Saves/Reactions -> Other
+    //    (YouTube: Subscribers -> Watch Time -> Likes -> Views -> Comments -> Shares/Reposts -> Saves/Reactions -> Other)
+    if (a.topRank >= 99) {
+      const ta = serviceTypeRankByCat.get(a.name) ?? 99;
+      const tb = serviceTypeRankByCat.get(b.name) ?? 99;
+      if (ta !== tb) return ta - tb;
+    }
+
+    // 4. Respect DB ordering, then alphabetical
     if (a.firstSortOrder !== b.firstSortOrder) return a.firstSortOrder - b.firstSortOrder;
     return a.name.localeCompare(b.name);
   });

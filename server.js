@@ -2694,7 +2694,7 @@ var DEFAULT_SITE_SETTINGS = {
   adminSessionDuration: "7d",
   autoDisableOnLowBalance: false,
   autoDisableLossRisk: false,
-  autoAdjustPriceOnRateIncrease: false,
+  autoAdjustPriceOnRateIncrease: true,
   providerBalanceCacheSeconds: 45,
   autoApproveDeposits: false,
   autoApproveMaxAmount: 500,

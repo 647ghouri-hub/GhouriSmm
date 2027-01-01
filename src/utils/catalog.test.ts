@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   buildCatalogSections,
   buildRealCategoryOptions,
+  compareCatalogServices,
   detectPlatformGroup,
   getPrimaryCatalogGroup,
+  getServiceTypeSortRank,
   getServicesForExactCategory,
   serviceMatchesFilter,
   shortenServiceName,
@@ -192,4 +194,44 @@ test('free services filter pins 100 FREE Views (8197-8199) and FREE categories a
     ['100 FREE Views [ Limited Time ]', 'Free Services']
   );
   assert.equal(freeCats[0].iconKey, 'free');
+});
+
+test('services within each platform sort by Followers/Subscribers -> Watch Time -> Likes -> Views -> Comments -> Shares -> Saves', () => {
+  const tiktokList: SmmService[] = [
+    makeService({ id: 1, category: 'TikTok Saves', name: 'TikTok Video Saves', sortOrder: 1 }),
+    makeService({ id: 2, category: 'TikTok Shares', name: 'TikTok Shares', sortOrder: 2 }),
+    makeService({ id: 3, category: 'TikTok Comments', name: 'TikTok Comments', sortOrder: 3 }),
+    makeService({ id: 4, category: 'TikTok Views', name: 'TikTok Views', sortOrder: 4 }),
+    makeService({ id: 5, category: 'TikTok Likes', name: 'TikTok Likes', sortOrder: 5 }),
+    makeService({ id: 6, category: 'TikTok Followers Non-Drop', name: 'TikTok Followers [Guaranteed 30D]', sortOrder: 10 }),
+    makeService({ id: 7, category: 'TikTok Followers No Refill', name: 'TikTok Followers [Non Guaranteed]', sortOrder: 11 }),
+  ];
+
+  const sortedTt = [...tiktokList].sort(compareCatalogServices);
+  assert.deepEqual(
+    sortedTt.map((s) => s.id),
+    [6, 7, 5, 4, 3, 2, 1]
+  );
+
+  const ytList: SmmService[] = [
+    makeService({ id: 21, category: 'YouTube Comments', name: 'YT Comments', sortOrder: 1 }),
+    makeService({ id: 22, category: 'YouTube Views', name: 'YT High Retention Views', sortOrder: 2 }),
+    makeService({ id: 23, category: 'YouTube Likes', name: 'YT Likes', sortOrder: 3 }),
+    makeService({ id: 24, category: 'YouTube Watch Time', name: 'YT 4000 Watch Hours', sortOrder: 4 }),
+    makeService({ id: 25, category: 'YouTube Subscribers', name: 'YT Non-Drop Subscribers', sortOrder: 5 }),
+  ];
+
+  const sortedYt = [...ytList].sort(compareCatalogServices);
+  assert.deepEqual(
+    sortedYt.map((s) => s.id),
+    [25, 24, 23, 22, 21]
+  );
+
+  assert.equal(getServiceTypeSortRank(tiktokList[5]), 0);
+  assert.equal(getServiceTypeSortRank(tiktokList[6]), 0);
+  assert.equal(getServiceTypeSortRank(ytList[4]), 0);
+  assert.equal(getServiceTypeSortRank(ytList[3]), 1);
+  assert.equal(getServiceTypeSortRank(ytList[2]), 2);
+  assert.equal(getServiceTypeSortRank(ytList[1]), 3);
+  assert.equal(getServiceTypeSortRank(ytList[0]), 4);
 });

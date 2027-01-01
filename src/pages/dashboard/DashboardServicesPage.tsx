@@ -7,7 +7,7 @@ import { useAppState } from '../../context/AppStateContext';
 import { SmmService } from '../../types/smm';
 import {
   type CatalogFilterKey,
-  getTopPriorityRank,
+  compareCatalogServices,
   serviceMatchesFilter,
 } from '../../utils/catalog';
 import { paginateItems } from '../../utils/smm';
@@ -72,12 +72,7 @@ export function DashboardServicesPage() {
         s.description.toLowerCase().includes(q)
       );
     });
-    return [...list].sort((a, b) => {
-      const ra = getTopPriorityRank(a);
-      const rb = getTopPriorityRank(b);
-      if (ra !== rb) return ra - rb;
-      return (a.sortOrder ?? a.id) - (b.sortOrder ?? b.id);
-    });
+    return [...list].sort(compareCatalogServices);
   }, [visibleServices, query, activeTab]);
 
   const paged = useMemo(() => paginateItems(filtered, page, 20), [filtered, page]);

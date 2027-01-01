@@ -2541,7 +2541,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             const prevRate = svc.providerRatePer1000;
             const nextRate = upstream.providerRatePer1000;
             const rateChanged = detectPriceChange(prevRate, nextRate);
-            const autoAdjust = Boolean(siteSettings.autoAdjustPriceOnRateIncrease && rateChanged && nextRate > prevRate);
+            const autoAdjust = Boolean(siteSettings.autoAdjustPriceOnRateIncrease && rateChanged);
             const nextSell = autoAdjust ? computeResellerPrice(nextRate, svc.marginPercent) : svc.ratePer1000;
             const nextLossRisk = isServiceLossRisk(nextSell, nextRate);
 
