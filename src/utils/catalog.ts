@@ -54,7 +54,17 @@ const SPOTIFY_REGEX = /\bspotify\b/i;
 const EXACT_TOP_PREMIUM_CAT_REGEX =
   /^[\s\p{Extended_Pictographic}\p{Symbol}\p{Punctuation}]*(premium|vip)\s*(services?|packages?|accounts?|bundle)?[\s\p{Extended_Pictographic}\p{Symbol}\p{Punctuation}]*$/iu;
 
-export const PINNED_TOP_SERVICE_IDS = new Set<number>([7710, 8197, 8198, 8199]);
+export const PINNED_TOP_SERVICE_IDS = new Set<number>([8198, 8199]);
+export const REMOVED_FREE_SERVICE_IDS = new Set<number>([7710, 8197]);
+
+export function isRemovedFreeService(
+  service: Pick<SmmService, 'category' | 'name'> & { id?: number }
+): boolean {
+  if (service.id !== undefined && REMOVED_FREE_SERVICE_IDS.has(Number(service.id))) {
+    return true;
+  }
+  return isFreeService(service) && detectPlatformGroup(service) === 'tiktok';
+}
 
 export function isManualCatalogService(
   service: Pick<SmmService, 'isManual' | 'providerId'>

@@ -259,9 +259,14 @@ export function filterServices(
 }
 
 export function computeResellerPrice(providerRate: number, marginPercent: number): number {
-  if (!Number.isFinite(providerRate) || providerRate < 0) return 0;
+  if (!Number.isFinite(providerRate) || providerRate <= 0) return 0;
   const safeMargin = Number.isFinite(marginPercent) ? Math.max(0, marginPercent) : 0;
   const computed = providerRate * (1 + safeMargin / 100);
+  if (computed < 0.05) {
+    const rounded4 = Math.round(computed * 10000) / 10000;
+    const min4 = Math.ceil(providerRate * 10000) / 10000;
+    return rounded4 < providerRate ? min4 : rounded4;
+  }
   return Math.round(computed * 100) / 100;
 }
 

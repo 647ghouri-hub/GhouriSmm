@@ -716,7 +716,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           adminSessionDuration: dur,
           autoDisableOnLowBalance: Boolean(d.autoDisableOnLowBalance),
           autoDisableLossRisk: Boolean(d.autoDisableLossRisk),
-          autoAdjustPriceOnRateIncrease: Boolean(d.autoAdjustPriceOnRateIncrease),
+          autoAdjustPriceOnRateIncrease: d.autoAdjustPriceOnRateIncrease !== false,
           providerBalanceCacheSeconds: Number(d.providerBalanceCacheSeconds ?? 45),
           autoApproveDeposits: false,
           autoApproveMaxAmount:
@@ -2544,8 +2544,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             const prevRate = svc.providerRatePer1000;
             const nextRate = upstream.providerRatePer1000;
             const rateChanged = detectPriceChange(prevRate, nextRate);
-            const autoAdjust = Boolean(siteSettings.autoAdjustPriceOnRateIncrease && rateChanged);
+            const currentLossRisk = isServiceLossRisk(svc.ratePer1000, nextRate);
+            const autoAdjust = Boolean(
+              siteSettings.autoAdjustPriceOnRateIncrease && (rateChanged || currentLossRisk)
+            );
             const nextSell = autoAdjust ? computeResellerPrice(nextRate, svc.marginPercent) : svc.ratePer1000;
+            const sellRateChanged = detectPriceChange(svc.ratePer1000, nextSell);
             const nextLossRisk = isServiceLossRisk(nextSell, nextRate);
 
             const nextAvgTime = formatAvgTimeWithUnit(upstream.avgTime) || 'Not specified';
@@ -2564,6 +2568,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
             if (
               rateChanged ||
+              sellRateChanged ||
               svc.providerUnavailable ||
               nextLossRisk !== Boolean(svc.lossRisk) ||
               avgTimeChanged ||

@@ -10,6 +10,7 @@ import {
   getServiceTypeSortRank,
   getServicesForExactCategory,
   INSTAGRAM_TARGETED_CATEGORY,
+  isRemovedFreeService,
   serviceMatchesFilter,
   shortenServiceName,
 } from './catalog.ts';
@@ -155,35 +156,44 @@ test('buildRealCategoryOptions pins Manual Premium and Premium VPN before core p
   assert.equal(serviceMatchesFilter(list[7], 'subscriptions'), false);
 });
 
-test('service ID 7710 (Free TikTok Views) is pinned at the very top', () => {
+test('keeps Instagram (8198) and Telegram (8199) free services pinned while marking TikTok free services removed', () => {
   const list: SmmService[] = [
     makeService({ id: 100, category: '⭐Cheapest Service⭐', name: 'Cheap Likes', sortOrder: 1 }),
     makeService({ id: 200, category: 'Premium Services', name: 'VIP Pack', sortOrder: 2 }),
     makeService({ id: 300, category: 'TikTok Views', name: 'TikTok Fast Views', sortOrder: 3 }),
-    makeService({
-      id: 7710,
-      category: '100 FREE Views [ Limited Time ]',
-      name: 'TikTok Views',
-      sortOrder: 1705,
-    }),
+    makeService({ id: 7710, category: '100 FREE Views [ Limited Time ]', name: 'TikTok Views', sortOrder: 1705 }),
+    makeService({ id: 8197, category: '100 FREE Views [ Limited Time ]', name: 'TikTok Views', sortOrder: 2100 }),
+    makeService({ id: 8198, category: '100 FREE Views [ Limited Time ]', name: 'Instagram Views', sortOrder: 2101 }),
+    makeService({ id: 8199, category: '100 FREE Views [ Limited Time ]', name: 'Telegram Views', sortOrder: 2102 }),
+    makeService({ id: 9002, category: 'Free Services', name: 'TikTok Free Trial', sortOrder: 2150 }),
   ];
 
-  const allCats = buildRealCategoryOptions(list, 'all');
+  assert.equal(isRemovedFreeService(list[2]), false); // paid TikTok views
+  assert.equal(isRemovedFreeService(list[3]), true); // 7710 TikTok free
+  assert.equal(isRemovedFreeService(list[4]), true); // 8197 TikTok free
+  assert.equal(isRemovedFreeService(list[5]), false); // 8198 Instagram free
+  assert.equal(isRemovedFreeService(list[6]), false); // 8199 Telegram free
+  assert.equal(isRemovedFreeService(list[7]), true); // generic TikTok free
+
+  const visible = list.filter((s) => !isRemovedFreeService(s));
+  const allCats = buildRealCategoryOptions(visible, 'all');
   assert.equal(allCats[0].name, '100 FREE Views [ Limited Time ]');
-  assert.equal(allCats[0].iconKey, 'tiktok');
+  assert.equal(allCats[0].iconKey, 'instagram');
   assert.equal(allCats[1].name, 'TikTok Views');
 
-  const tiktokCats = buildRealCategoryOptions(list, 'tiktok');
-  assert.equal(tiktokCats[0].name, '100 FREE Views [ Limited Time ]');
-  const sections = buildCatalogSections(list, 'tiktok');
-  assert.equal(sections[0].services[0].id, 7710);
+  const igCats = buildRealCategoryOptions(visible, 'instagram');
+  assert.equal(igCats[0].name, '100 FREE Views [ Limited Time ]');
+  const igSections = buildCatalogSections(visible, 'instagram');
+  assert.equal(igSections[0].services[0].id, 8198);
+
+  const tgCats = buildRealCategoryOptions(visible, 'telegram');
+  assert.equal(tgCats[0].name, '100 FREE Views [ Limited Time ]');
 });
 
-test('free services filter pins 100 FREE Views (8197-8199) and FREE categories at top while excluding Spotify Free Plays', () => {
+test('free services filter pins 100 FREE Views (8198-8199) and FREE categories at top while excluding Spotify Free Plays', () => {
   const list: SmmService[] = [
     makeService({ id: 100, category: '⭐Cheapest Service⭐', name: 'Cheap Likes', sortOrder: 1 }),
     makeService({ id: 7048, category: 'Spotify Free Plays', name: 'Spotify Free Plays', sortOrder: 2 }),
-    makeService({ id: 8197, category: '100 FREE Views [ Limited Time ]', name: 'TikTok Views', sortOrder: 2100 }),
     makeService({ id: 8198, category: '100 FREE Views [ Limited Time ]', name: 'Instagram Views', sortOrder: 2101 }),
     makeService({ id: 8199, category: '100 FREE Views [ Limited Time ]', name: 'Telegram Views', sortOrder: 2102 }),
     makeService({ id: 9001, category: 'Free Services', name: 'Free Trial Likes', sortOrder: 2150 }),
@@ -199,7 +209,6 @@ test('free services filter pins 100 FREE Views (8197-8199) and FREE categories a
   assert.equal(serviceMatchesFilter(list[2], 'free'), true);
   assert.equal(serviceMatchesFilter(list[3], 'free'), true);
   assert.equal(serviceMatchesFilter(list[4], 'free'), true);
-  assert.equal(serviceMatchesFilter(list[5], 'free'), true);
 
   const freeCats = buildRealCategoryOptions(list, 'free');
   assert.deepEqual(
@@ -251,7 +260,7 @@ test('services within each platform sort by Followers/Subscribers -> Watch Time 
 
 test('merges platform Comments categories and Instagram Targeted Country Services with USA first', () => {
   const list: SmmService[] = [
-    makeService({ id: 7710, category: '100 FREE Views [ Limited Time ]', name: 'TikTok Views', sortOrder: 1 }),
+    makeService({ id: 8198, category: '100 FREE Views [ Limited Time ]', name: 'Instagram Views', sortOrder: 1 }),
     makeService({ id: 2, category: 'Premium Services', name: 'Manual VIP', sortOrder: 2, isManual: true }),
     makeService({ id: 3, category: 'Premium VPN', name: 'NordVPN 12M', sortOrder: 3 }),
     makeService({ id: 10, category: 'TikTok Custom Comments', name: 'TT Custom Comments', sortOrder: 10 }),

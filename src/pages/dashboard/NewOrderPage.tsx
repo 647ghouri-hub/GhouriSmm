@@ -25,6 +25,7 @@ import {
   getDisplayCategoryName,
   getServicesForExactCategory,
   isPremiumService,
+  isRemovedFreeService,
   serviceMatchesFilter,
   type CatalogFilterKey,
 } from '../../utils/catalog';
@@ -129,7 +130,7 @@ export function NewOrderPage() {
 
   const enabledServices = useMemo(() => {
     return services.filter((s) => {
-      if (!s.enabled) return false;
+      if (!s.enabled || isRemovedFreeService(s)) return false;
       const cat = categories.find((c) => c.name === s.category);
       return cat ? cat.enabled : true;
     });
@@ -185,7 +186,7 @@ export function NewOrderPage() {
     preselected?.id ?? enabledServices[0]?.id ?? 1001
   );
   const [link, setLink] = useState('');
-  const [quantityStr, setQuantityStr] = useState('1000');
+  const [quantityStr, setQuantityStr] = useState('');
   const [comments, setComments] = useState('');
   const [runsStr, setRunsStr] = useState('4');
   const [intervalStr, setIntervalStr] = useState('60');
@@ -330,6 +331,10 @@ export function NewOrderPage() {
     }
   }, [serviceOpen, serviceScrollKey]);
 
+  const getDefaultQuantity = (svc: { serviceType?: string }) => {
+    return svc.serviceType === 'Package' ? '1' : '';
+  };
+
   // Keep selected service valid inside current exact category list (when not searching)
   useEffect(() => {
     if (normalizedQuery) return;
@@ -337,7 +342,7 @@ export function NewOrderPage() {
       const first = categoryServices[0];
       setServiceId(first.id);
       setLink('');
-      setQuantityStr(first.serviceType === 'Package' ? '1' : String(Math.max(first.min, 1000)));
+      setQuantityStr(getDefaultQuantity(first));
     }
   }, [normalizedQuery, categoryServices, serviceId]);
 
@@ -355,7 +360,7 @@ export function NewOrderPage() {
         const first = nextList[0];
         if (first.id !== serviceId) setLink('');
         setServiceId(first.id);
-        setQuantityStr(first.serviceType === 'Package' ? '1' : String(Math.max(first.min, 1000)));
+        setQuantityStr(getDefaultQuantity(first));
       }
     } else {
       setActiveCategory('');
@@ -376,7 +381,7 @@ export function NewOrderPage() {
       const first = nextList[0];
       if (first.id !== serviceId) setLink('');
       setServiceId(first.id);
-      setQuantityStr(first.serviceType === 'Package' ? '1' : String(Math.max(first.min, 1000)));
+      setQuantityStr(getDefaultQuantity(first));
     }
     setError('');
   };
@@ -404,8 +409,15 @@ export function NewOrderPage() {
       }
       if (nextSvc.serviceType === 'Package') {
         setQuantityStr('1');
-      } else if (Number(quantityStr) < nextSvc.min) {
-        setQuantityStr(String(nextSvc.min));
+      } else if (id !== serviceId) {
+        setQuantityStr('');
+      } else {
+        const currentQty = Number(quantityStr);
+        if (quantityStr !== '' && (!Number.isFinite(currentQty) || currentQty < nextSvc.min)) {
+          setQuantityStr(String(nextSvc.min));
+        } else if (quantityStr !== '' && nextSvc.max > 0 && currentQty > nextSvc.max) {
+          setQuantityStr(String(nextSvc.max));
+        }
       }
     }
     setError('');
@@ -809,7 +821,7 @@ export function NewOrderPage() {
             <div className="p-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text-muted)]">
               <strong className="text-[var(--text)]">Fixed Package Service:</strong> Quantity locked to 1 package at{' '}
               <span className="font-mono font-semibold text-[var(--primary)]">
-                {formatPrice(effectiveRate, 2)}
+                {formatPrice(effectiveRate, effectiveRate > 0 && effectiveRate < 0.05 ? 4 : 2)}
               </span>
               .
             </div>
@@ -824,12 +836,13 @@ export function NewOrderPage() {
                 min={selectedService?.min ?? 1}
                 max={selectedService?.max ?? 1000000}
                 value={quantityStr}
+                placeholder="0"
                 onChange={(e) => {
                   setQuantityStr(e.target.value);
                   setError('');
                 }}
                 required
-                className="w-full px-3 py-2.5 text-sm font-mono tabular-nums rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
+                className="w-full px-3 py-2.5 text-sm font-mono tabular-nums rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
               />
               {selectedService && (
                 <p className="mt-1 text-xs font-mono text-[var(--text-muted)] tabular-nums">
@@ -901,7 +914,7 @@ export function NewOrderPage() {
                 data-testid="order-charge-total"
                 className="text-sm font-mono font-medium text-[var(--text)] tabular-nums break-all"
               >
-                {formatPrice(charge, 2)}
+                {formatPrice(charge, charge > 0 && charge < 0.05 ? 4 : 2)}
               </span>
               <span className="text-xs text-[var(--text-muted)] font-mono tabular-nums">
                 Balance: <span className="text-[var(--text)]">{formatPrice(userBalance, 2)}</span>
@@ -965,7 +978,7 @@ export function NewOrderPage() {
                     {hasCustomRate ? 'Your Custom Rate' : serviceType === 'Package' ? 'Package Price' : 'Rate per 1,000'}
                   </span>
                   <span className="text-base sm:text-lg font-mono font-bold text-[var(--primary)] tabular-nums">
-                    {formatPrice(effectiveRate, 2)}
+                    {formatPrice(effectiveRate, effectiveRate > 0 && effectiveRate < 0.05 ? 4 : 2)}
                   </span>
                 </div>
                 <div className="p-3 rounded-[calc(var(--radius)-2px)] border border-[var(--border)] bg-[var(--surface)] min-w-0">
@@ -1012,7 +1025,7 @@ export function NewOrderPage() {
                   )}
                   <span className="break-words">
                     {validation.valid
-                      ? `Ready to submit (${formatPrice(charge, 2)})`
+                      ? `Ready to submit (${formatPrice(charge, charge > 0 && charge < 0.05 ? 4 : 2)})`
                       : validation.error || 'Enter target link and valid quantity to submit'}
                   </span>
                 </div>

@@ -1045,9 +1045,14 @@ function safeSliceText(value, maxLen) {
   return value.slice(0, end).trimEnd();
 }
 function computeResellerPrice(providerRate, marginPercent) {
-  if (!Number.isFinite(providerRate) || providerRate < 0) return 0;
+  if (!Number.isFinite(providerRate) || providerRate <= 0) return 0;
   const safeMargin = Number.isFinite(marginPercent) ? Math.max(0, marginPercent) : 0;
   const computed = providerRate * (1 + safeMargin / 100);
+  if (computed < 0.05) {
+    const rounded4 = Math.round(computed * 1e4) / 1e4;
+    const min4 = Math.ceil(providerRate * 1e4) / 1e4;
+    return rounded4 < providerRate ? min4 : rounded4;
+  }
   return Math.round(computed * 100) / 100;
 }
 
@@ -3737,7 +3742,7 @@ async function syncAllProviderCatalogsAndPrices(params) {
   const settingsSnap = await adminDb.collection("settings").doc("site").get();
   const sData = settingsSnap.data() || {};
   const autoDisableLossRisk = Boolean(sData.autoDisableLossRisk);
-  const autoAdjustPrice = Boolean(sData.autoAdjustPriceOnRateIncrease);
+  const autoAdjustPrice = sData.autoAdjustPriceOnRateIncrease !== false;
   const provSnap = await adminDb.collection("providers").where("enabled", "==", true).get();
   let checkedProviders = 0;
   let changedCount = 0;
@@ -3793,17 +3798,19 @@ async function syncAllProviderCatalogsAndPrices(params) {
         const updates = {
           providerUnavailable: false
         };
+        const needsLossFix = isServiceLossRisk(sellRate, newRate);
+        const shouldAutoAdjust = autoAdjustPrice && (rateChanged || needsLossFix);
         if (rateChanged) {
           changedCount += 1;
           updates.previousProviderRate = oldRate;
           updates.providerRatePer1000 = newRate;
           updates.priceChanged = true;
-          if (autoAdjustPrice) {
-            sellRate = computeResellerPrice(newRate, margin);
-            updates.ratePer1000 = sellRate;
-            updates.priceChanged = false;
-            autoAdjustedCount += 1;
-          }
+        }
+        if (shouldAutoAdjust) {
+          sellRate = computeResellerPrice(newRate, margin);
+          updates.ratePer1000 = sellRate;
+          updates.priceChanged = false;
+          autoAdjustedCount += 1;
         }
         const lossRisk = isServiceLossRisk(sellRate, newRate);
         updates.lossRisk = lossRisk;
@@ -3829,7 +3836,7 @@ async function syncAllProviderCatalogsAndPrices(params) {
         if (Boolean(up.cancel) !== Boolean(s.cancel)) updates.cancel = Boolean(up.cancel);
         if (Number.isFinite(up.min) && up.min >= 1 && Number(s.min) !== up.min) updates.min = up.min;
         if (Number.isFinite(up.max) && up.max >= up.min && Number(s.max) !== up.max) updates.max = up.max;
-        const hasChanges = Object.keys(updates).length > 2 || Boolean(s.providerUnavailable) || rateChanged || avgTimeChanged || descChanged || lossRisk !== Boolean(s.lossRisk);
+        const hasChanges = Object.keys(updates).length > 2 || Boolean(s.providerUnavailable) || rateChanged || shouldAutoAdjust || avgTimeChanged || descChanged || lossRisk !== Boolean(s.lossRisk);
         if (hasChanges) {
           updates.updatedAt = FieldValue.serverTimestamp();
           batch.update(sDoc.ref, updates);

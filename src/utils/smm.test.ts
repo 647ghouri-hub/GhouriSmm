@@ -112,6 +112,9 @@ test('computeRefundAmount calculates full and proportional refunds safely', () =
 test('computeResellerPrice, resolveEffectiveRate, detectPriceChange, maskSecretKey', () => {
   assert.equal(computeResellerPrice(1.5, 60), 2.4);
   assert.equal(computeResellerPrice(2.0, 25), 2.5);
+  assert.equal(computeResellerPrice(0.002, 50), 0.003);
+  assert.equal(computeResellerPrice(0.001, 60), 0.0016);
+  assert.equal(computeResellerPrice(0, 60), 0);
   assert.equal(resolveEffectiveRate(2.4, 101, { '101': 1.95 }), 1.95);
   assert.equal(resolveEffectiveRate(2.4, 101, {}), 2.4);
   assert.equal(detectPriceChange(1.5, 1.75), true);

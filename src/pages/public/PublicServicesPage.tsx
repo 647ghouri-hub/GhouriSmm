@@ -9,6 +9,7 @@ import { SmmService } from '../../types/smm';
 import {
   type CatalogFilterKey,
   compareCatalogServices,
+  isRemovedFreeService,
   serviceMatchesFilter,
 } from '../../utils/catalog';
 import { paginateItems } from '../../utils/smm';
@@ -55,7 +56,7 @@ export function PublicServicesPage() {
   const visibleServices = useMemo(() => {
     const enabledCatNames = new Map(categories.map((c) => [c.name, c.enabled]));
     return services.filter((s) => {
-      if (!s.enabled) return false;
+      if (!s.enabled || isRemovedFreeService(s)) return false;
       const catEnabled = enabledCatNames.get(s.category);
       return catEnabled !== undefined ? catEnabled : true;
     });
@@ -141,7 +142,7 @@ export function PublicServicesPage() {
       align: 'right',
       render: (s) => (
         <span className="font-mono font-semibold text-[var(--primary)] tabular-nums whitespace-nowrap">
-          {formatPrice(s.ratePer1000, 2)}
+          {formatPrice(s.ratePer1000, s.ratePer1000 > 0 && s.ratePer1000 < 0.05 ? 4 : 2)}
         </span>
       ),
     },
@@ -289,7 +290,7 @@ export function PublicServicesPage() {
               <div>
                 <span className="text-xs text-[var(--text-muted)] block">Rate per 1,000</span>
                 <span className="font-mono font-bold text-[var(--primary)] tabular-nums">
-                  {formatPrice(selectedService.ratePer1000, 2)}
+                  {formatPrice(selectedService.ratePer1000, selectedService.ratePer1000 > 0 && selectedService.ratePer1000 < 0.05 ? 4 : 2)}
                 </span>
               </div>
               <div>

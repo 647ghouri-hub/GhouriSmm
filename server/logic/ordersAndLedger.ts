@@ -1208,7 +1208,7 @@ export async function syncAllProviderCatalogsAndPrices(params?: {
   const settingsSnap = await adminDb.collection('settings').doc('site').get();
   const sData = settingsSnap.data() || {};
   const autoDisableLossRisk = Boolean(sData.autoDisableLossRisk);
-  const autoAdjustPrice = Boolean(sData.autoAdjustPriceOnRateIncrease);
+  const autoAdjustPrice = sData.autoAdjustPriceOnRateIncrease !== false;
 
   const provSnap = await adminDb.collection('providers').where('enabled', '==', true).get();
   let checkedProviders = 0;
@@ -1273,18 +1273,21 @@ export async function syncAllProviderCatalogsAndPrices(params?: {
           providerUnavailable: false,
         };
 
+        const needsLossFix = isServiceLossRisk(sellRate, newRate);
+        const shouldAutoAdjust = autoAdjustPrice && (rateChanged || needsLossFix);
+
         if (rateChanged) {
           changedCount += 1;
           updates.previousProviderRate = oldRate;
           updates.providerRatePer1000 = newRate;
           updates.priceChanged = true;
+        }
 
-          if (autoAdjustPrice) {
-            sellRate = computeResellerPrice(newRate, margin);
-            updates.ratePer1000 = sellRate;
-            updates.priceChanged = false;
-            autoAdjustedCount += 1;
-          }
+        if (shouldAutoAdjust) {
+          sellRate = computeResellerPrice(newRate, margin);
+          updates.ratePer1000 = sellRate;
+          updates.priceChanged = false;
+          autoAdjustedCount += 1;
         }
 
         const lossRisk = isServiceLossRisk(sellRate, newRate);
@@ -1319,6 +1322,7 @@ export async function syncAllProviderCatalogsAndPrices(params?: {
           Object.keys(updates).length > 2 ||
           Boolean(s.providerUnavailable) ||
           rateChanged ||
+          shouldAutoAdjust ||
           avgTimeChanged ||
           descChanged ||
           lossRisk !== Boolean(s.lossRisk);
