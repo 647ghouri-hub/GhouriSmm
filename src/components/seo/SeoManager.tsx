@@ -31,6 +31,18 @@ function upsertCanonical(href: string) {
   link.href = href;
 }
 
+function upsertHreflang(hreflang: string, href: string) {
+  if (typeof document === 'undefined') return;
+  let link = document.querySelector<HTMLLinkElement>(`link[rel="alternate"][hreflang="${hreflang}"]`);
+  if (!link) {
+    link = document.createElement('link');
+    link.rel = 'alternate';
+    link.hreflang = hreflang;
+    document.head.appendChild(link);
+  }
+  link.href = href;
+}
+
 function upsertStructuredData(payload: Record<string, unknown>) {
   if (typeof document === 'undefined') return;
   let script = document.getElementById('smm-structured-data') as HTMLScriptElement | null;
@@ -151,7 +163,7 @@ export function SeoManager() {
         robots: 'noindex, nofollow',
         ogType: 'website',
       };
-    } else if (pathname === '/signup') {
+    } else if (pathname === '/signup' || pathname === '/register') {
       config = {
         title: `Create Account — ${brand}`,
         description: `Create a ${brand} account to access wholesale SMM pricing, instant API v2 integration, and automated fulfillment.`,
@@ -188,14 +200,23 @@ export function SeoManager() {
       };
     }
 
+    const effectiveRobots =
+      config.robots === 'index, follow'
+        ? 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'
+        : 'noindex, nofollow';
+
     document.title = config.title;
     upsertCanonical(canonicalUrl);
+    upsertHreflang('en', canonicalUrl);
+    upsertHreflang('x-default', canonicalUrl);
 
     upsertMeta('name', 'description', config.description);
     upsertMeta('name', 'keywords', GLOBAL_SEO_KEYWORDS);
-    upsertMeta('name', 'robots', config.robots);
+    upsertMeta('name', 'robots', effectiveRobots);
+    upsertMeta('name', 'googlebot', effectiveRobots);
 
     upsertMeta('property', 'og:type', config.ogType);
+    upsertMeta('property', 'og:locale', 'en_US');
     upsertMeta('property', 'og:site_name', brand);
     upsertMeta('property', 'og:title', config.title);
     upsertMeta('property', 'og:description', config.description);
@@ -207,6 +228,7 @@ export function SeoManager() {
     upsertMeta('name', 'twitter:title', config.title);
     upsertMeta('name', 'twitter:description', config.description);
     upsertMeta('name', 'twitter:image', ogImageUrl);
+    upsertMeta('name', 'twitter:image:alt', `${brand} — Global Cheap SMM Panel for USA, UK & Worldwide`);
 
     if (pathname === '/') {
       const cmsFaqClean = (cmsConfig.faqs || []).filter(
@@ -241,6 +263,7 @@ export function SeoManager() {
           '@type': 'WebSite',
           name: brand,
           url: origin,
+          inLanguage: 'en',
           potentialAction: {
             '@type': 'SearchAction',
             target: `${origin}/services?q={search_term_string}`,
@@ -275,39 +298,69 @@ export function SeoManager() {
         '@graph': graph,
       });
     } else if (pathname === '/services') {
-      const enabledServices = services.filter((s) => s.enabled).slice(0, 20);
+      const enabledServices = services.filter((s) => s.enabled && !s.providerUnavailable).slice(0, 20);
       upsertStructuredData({
         '@context': 'https://schema.org',
-        '@type': 'CollectionPage',
-        name: config.title,
-        url: canonicalUrl,
-        description: config.description,
-        mainEntity: {
-          '@type': 'ItemList',
-          numberOfItems: enabledServices.length,
-          itemListElement: enabledServices.map((svc, idx) => ({
-            '@type': 'ListItem',
-            position: idx + 1,
-            item: {
-              '@type': 'Service',
-              name: svc.name,
-              category: svc.category,
-              offers: {
-                '@type': 'Offer',
-                price: String(svc.ratePer1000),
-                priceCurrency: siteSettings.currency || 'USD',
-              },
+        '@graph': [
+          {
+            '@type': 'BreadcrumbList',
+            itemListElement: [
+              { '@type': 'ListItem', position: 1, name: brand, item: `${origin}/` },
+              { '@type': 'ListItem', position: 2, name: 'Services', item: canonicalUrl },
+            ],
+          },
+          {
+            '@type': 'CollectionPage',
+            name: config.title,
+            url: canonicalUrl,
+            description: config.description,
+            mainEntity: {
+              '@type': 'ItemList',
+              numberOfItems: enabledServices.length,
+              itemListElement: enabledServices.map((svc, idx) => ({
+                '@type': 'ListItem',
+                position: idx + 1,
+                item: {
+                  '@type': 'Service',
+                  name: svc.name,
+                  category: svc.category,
+                  offers: {
+                    '@type': 'Offer',
+                    price: String(svc.ratePer1000),
+                    priceCurrency: siteSettings.currency || 'USD',
+                  },
+                },
+              })),
             },
-          })),
-        },
+          },
+        ],
       });
     } else {
+      const pageLabel =
+        pathname === '/terms'
+          ? 'Terms of Service'
+          : pathname === '/privacy'
+            ? 'Privacy Policy'
+            : pathname === '/refund-policy'
+              ? 'Refund Policy'
+              : config.title;
       upsertStructuredData({
         '@context': 'https://schema.org',
-        '@type': 'WebPage',
-        name: config.title,
-        url: canonicalUrl,
-        description: config.description,
+        '@graph': [
+          {
+            '@type': 'BreadcrumbList',
+            itemListElement: [
+              { '@type': 'ListItem', position: 1, name: brand, item: `${origin}/` },
+              { '@type': 'ListItem', position: 2, name: pageLabel, item: canonicalUrl },
+            ],
+          },
+          {
+            '@type': 'WebPage',
+            name: config.title,
+            url: canonicalUrl,
+            description: config.description,
+          },
+        ],
       });
     }
   }, [

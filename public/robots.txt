@@ -10,6 +10,7 @@ Disallow: /admin
 Disallow: /api
 Disallow: /login
 Disallow: /signup
+Disallow: /register
 Disallow: /forgot-password
 
 Sitemap: https://ghourismm.com/sitemap.xml

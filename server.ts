@@ -135,6 +135,7 @@ async function startServer() {
           'Disallow: /api',
           'Disallow: /login',
           'Disallow: /signup',
+          'Disallow: /register',
           'Disallow: /forgot-password',
           '',
           `Sitemap: ${origin}/sitemap.xml`,
@@ -145,6 +146,7 @@ async function startServer() {
 
   app.get('/sitemap.xml', (req, res) => {
     const origin = escapeAttr(resolvePublicOrigin(req));
+    const today = new Date().toISOString().slice(0, 10);
     const urls = [
       { path: '/', changefreq: 'daily', priority: '1.0' },
       { path: '/services', changefreq: 'daily', priority: '0.9' },
@@ -157,7 +159,7 @@ async function startServer() {
       '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
       ...urls.map(
         (u) =>
-          `  <url>\n    <loc>${origin}${u.path}</loc>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
+          `  <url>\n    <loc>${origin}${u.path}</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
       ),
       '</urlset>',
       '',
@@ -214,12 +216,87 @@ async function startServer() {
         const safePath = req.path.startsWith('/') ? req.path : `/${req.path}`;
         const pageUrl = escapeAttr(`${origin}${safePath}`);
         const ogImage = escapeAttr(`${origin}/og-cover.jpg`);
+        const routeMeta = (() => {
+          if (safePath === '/services') {
+            return {
+              title: 'GhouriSMM Services — Buy Instagram Followers, TikTok Views & More',
+              description:
+                'Browse live wholesale rates on GhouriSMM, the global cheap SMM panel for USA, UK & worldwide. Buy Instagram followers, TikTok views & YouTube subscribers.',
+              robots: 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
+              ogType: 'website',
+            };
+          }
+          if (safePath === '/terms') {
+            return {
+              title: 'Terms of Service — GhouriSMM',
+              description:
+                'Review the Terms of Service, order fulfillment rules, and platform policies governing reseller and agency accounts on GhouriSMM.',
+              robots: 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
+              ogType: 'article',
+            };
+          }
+          if (safePath === '/privacy') {
+            return {
+              title: 'Privacy Policy — GhouriSMM',
+              description:
+                'Learn how GhouriSMM collects, encrypts, and protects customer account credentials, order logs, and billing records.',
+              robots: 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
+              ogType: 'article',
+            };
+          }
+          if (safePath === '/refund-policy') {
+            return {
+              title: 'Refund Policy — GhouriSMM',
+              description:
+                'Read how GhouriSMM handles automatic partial refunds, canceled orders, and wallet credit adjustments for SMM campaigns.',
+              robots: 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
+              ogType: 'article',
+            };
+          }
+          if (
+            safePath === '/login' ||
+            safePath === '/signup' ||
+            safePath === '/register' ||
+            safePath === '/forgot-password' ||
+            safePath.startsWith('/dashboard') ||
+            safePath.startsWith('/admin')
+          ) {
+            return {
+              title: safePath.startsWith('/admin') ? 'Admin Console — GhouriSMM' : 'Account Access — GhouriSMM',
+              description: 'Sign in or manage your GhouriSMM account, orders, wallet, and API keys.',
+              robots: 'noindex, nofollow',
+              ogType: 'website',
+            };
+          }
+          return null;
+        })();
+
         let html = fs.readFileSync(indexHtml, 'utf8');
         html = html
           .replace(/<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i, `<link rel="canonical" href="${pageUrl}" />`)
+          .replace(/<link\s+rel="alternate"\s+hreflang="en"\s+href="[^"]*"\s*\/?>/i, `<link rel="alternate" hreflang="en" href="${pageUrl}" />`)
+          .replace(/<link\s+rel="alternate"\s+hreflang="x-default"\s+href="[^"]*"\s*\/?>/i, `<link rel="alternate" hreflang="x-default" href="${pageUrl}" />`)
           .replace(/<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:url" content="${pageUrl}" />`)
           .replace(/<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:image" content="${ogImage}" />`)
           .replace(/<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:image" content="${ogImage}" />`);
+
+        if (routeMeta) {
+          const safeTitle = escapeAttr(routeMeta.title);
+          const safeDesc = escapeAttr(routeMeta.description);
+          const safeRobots = escapeAttr(routeMeta.robots);
+          const safeOgType = escapeAttr(routeMeta.ogType);
+          html = html
+            .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
+            .replace(/<meta\s+name="description"[\s\S]*?\/>/i, `<meta name="description" content="${safeDesc}" />`)
+            .replace(/<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i, `<meta name="robots" content="${safeRobots}" />`)
+            .replace(/<meta\s+name="googlebot"\s+content="[^"]*"\s*\/?>/i, `<meta name="googlebot" content="${safeRobots}" />`)
+            .replace(/<meta\s+property="og:type"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:type" content="${safeOgType}" />`)
+            .replace(/<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:title" content="${safeTitle}" />`)
+            .replace(/<meta\s+property="og:description"[\s\S]*?\/>/i, `<meta property="og:description" content="${safeDesc}" />`)
+            .replace(/<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:title" content="${safeTitle}" />`)
+            .replace(/<meta\s+name="twitter:description"[\s\S]*?\/>/i, `<meta name="twitter:description" content="${safeDesc}" />`);
+        }
+
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.type('text/html').send(html);
       } else {
