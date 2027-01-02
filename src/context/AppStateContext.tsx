@@ -46,6 +46,7 @@ import {
 } from '../utils/currency';
 import { computeResellerPrice, detectPriceChange, roundCurrency, safeSliceText } from '../utils/smm';
 import { isServiceLossRisk, mapUpstreamOrderStatus } from '../utils/autoPurchase';
+import { buildReferralCode, computeReferralBonus, REFERRAL_BONUS_PERCENT } from '../utils/referrals';
 import { formatAvgTimeWithUnit } from '../utils/providerParser';
 import {
   CATALOG_CACHE_TTL_MS,
@@ -260,6 +261,12 @@ interface AppStateContextValue {
   userTier: 'Standard' | 'Reseller' | 'VIP';
   userStatus: 'Active' | 'Suspended';
   customRates: Record<string, number>;
+  userDiscountPercent: number;
+  userReferralCode: string;
+  userReferredByCode: string;
+  userReferralEarnings: number;
+  userReferralsCount: number;
+  userReferralDepositsCount: number;
   apiKey: string;
   apiKeyMasked: string;
   isAuthenticated: boolean;
@@ -467,6 +474,7 @@ interface AppStateContextValue {
   adjustUserBalance: (userId: string, delta: number, reason: string) => Promise<void>;
   toggleUserStatus: (userId: string, nextStatus: 'Active' | 'Suspended') => Promise<void>;
   saveUserCustomRates: (userId: string, customRates: Record<string, number>) => Promise<void>;
+  saveUserDiscountPercent: (userId: string, discountPercent: number) => Promise<void>;
   reviewPaymentProof: (proofId: string, decision: 'Approved' | 'Rejected') => Promise<void>;
   saveSiteSettings: (updates: Partial<SiteSettings>) => Promise<boolean>;
   saveCmsConfig: (cms: LandingCmsConfig, summary?: string) => Promise<boolean>;
@@ -521,6 +529,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [userTier, setUserTier] = useState<'Standard' | 'Reseller' | 'VIP'>('Standard');
   const [userStatus, setUserStatus] = useState<'Active' | 'Suspended'>('Active');
   const [customRates, setCustomRates] = useState<Record<string, number>>({});
+  const [userDiscountPercent, setUserDiscountPercent] = useState(0);
+  const [userReferralCode, setUserReferralCode] = useState('');
+  const [userReferredByCode, setUserReferredByCode] = useState('');
+  const [userReferralEarnings, setUserReferralEarnings] = useState(0);
+  const [userReferralsCount, setUserReferralsCount] = useState(0);
+  const [userReferralDepositsCount, setUserReferralDepositsCount] = useState(0);
   const [apiKey, setApiKey] = useState('');
   const [apiKeyMasked, setApiKeyMasked] = useState('Not generated yet');
 
@@ -1192,6 +1206,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           setUserTier((d.tier as 'Standard' | 'Reseller' | 'VIP') || 'Standard');
           setUserStatus((d.status as 'Active' | 'Suspended') || 'Active');
           setCustomRates((d.customRates as Record<string, number>) || {});
+          setUserDiscountPercent(Math.min(90, Math.max(0, Number(d.discountPercent || 0))));
+          setUserReferralCode(String(d.referralCode || buildReferralCode(user.uid)));
+          setUserReferredByCode(String(d.referredByCode || ''));
+          setUserReferralEarnings(Number(d.referralEarnings || 0));
+          setUserReferralsCount(Number(d.referralsCount || 0));
+          setUserReferralDepositsCount(Number(d.referralDepositsCount || 0));
           setApiKeyMasked(String(d.apiKeyMasked || 'Not generated yet'));
         },
         (err) => console.warn('[users snapshot]', err.message)
@@ -1399,6 +1419,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
                   joinedAtMs: extractTsMs(x.createdAt),
                   tier: (x.tier as 'Standard' | 'Reseller' | 'VIP') || 'Standard',
                   customRates: (x.customRates as Record<string, number>) || {},
+                  discountPercent: Math.min(90, Math.max(0, Number(x.discountPercent || 0))),
+                  referralCode: x.referralCode ? String(x.referralCode) : undefined,
+                  referredByUid: x.referredByUid ? String(x.referredByUid) : undefined,
+                  referredByCode: x.referredByCode ? String(x.referredByCode) : undefined,
+                  referralEarnings: Number(x.referralEarnings || 0),
+                  referralsCount: Number(x.referralsCount || 0),
+                  referralDepositsCount: Number(x.referralDepositsCount || 0),
                   apiKeyMasked: x.apiKeyMasked ? String(x.apiKeyMasked) : undefined,
                 };
               })
@@ -1685,6 +1712,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     setUserEmail('');
     setUserBalance(0);
     setCustomRates({});
+    setUserDiscountPercent(0);
+    setUserReferralCode('');
+    setUserReferredByCode('');
+    setUserReferralEarnings(0);
+    setUserReferralsCount(0);
+    setUserReferralDepositsCount(0);
     setApiKey('');
     setApiKeyMasked('Not generated yet');
     setOrders([]);
@@ -2529,11 +2562,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             const key = String(svc.providerServiceId || '').trim();
             const upstream = key ? upstreamMap.get(key) : undefined;
             if (!upstream) {
-              if (!svc.providerUnavailable) {
+              if (!svc.providerUnavailable || svc.enabled) {
                 updates.push({
                   docId: svc.docId!,
                   patch: {
                     providerUnavailable: true,
+                    enabled: false,
+                    autoDisabledReason: 'provider_removed',
                     updatedAt: serverTimestamp(),
                   },
                 });
@@ -3626,6 +3661,42 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
+  const saveUserDiscountPercent = useCallback(
+    async (uid: string, discountPercent: number) => {
+      const clamped = Math.min(90, Math.max(0, roundCurrency(Number(discountPercent) || 0, 2)));
+      try {
+        await apiFetch(`/api/admin/users/${uid}/discount`, {
+          method: 'PATCH',
+          body: JSON.stringify({ discountPercent: clamped }),
+        });
+        showToast('success', 'Discount bonus saved', `${clamped}% discount applied to this user.`);
+      } catch (err) {
+        const errObj = err as Error & { status?: number; code?: string };
+        const msg = errObj?.message || 'Error';
+        const shouldFallbackToClient =
+          errObj?.code === 'SERVER_IAM_REQUIRED' ||
+          errObj?.code === 'FIRESTORE_NOT_CREATED' ||
+          msg.includes('unreachable') ||
+          (typeof errObj?.status === 'number' && errObj.status >= 502) ||
+          err instanceof TypeError;
+        if (!shouldFallbackToClient) {
+          showToast('error', 'Failed to save discount', msg);
+          return;
+        }
+        try {
+          await updateDoc(doc(db, 'users', uid), {
+            discountPercent: clamped,
+            updatedAt: serverTimestamp(),
+          });
+          showToast('success', 'Discount bonus saved', `${clamped}% discount applied to this user.`);
+        } catch (fsErr) {
+          showToast('error', 'Failed to save discount', fsErr instanceof Error ? fsErr.message : msg);
+        }
+      }
+    },
+    [apiFetch, showToast]
+  );
+
   const reviewPaymentProof = useCallback(
     async (proofId: string, decision: 'Approved' | 'Rejected') => {
       try {
@@ -3701,6 +3772,11 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
                 throw new Error('Customer user profile not found.');
               }
               const userData = userSnap.data();
+              const referrerUid = String(userData.referredByUid || '').trim();
+              const hasValidReferrer = Boolean(referrerUid && referrerUid !== targetUserId);
+              const referrerRef = hasValidReferrer ? doc(db, 'users', referrerUid) : null;
+              const referrerSnap = referrerRef ? await tx.get(referrerRef) : null;
+
               const amount = roundCurrency(Number(proofData.amount || 0));
               if (!Number.isFinite(amount) || amount <= 0) {
                 throw new Error('Invalid payment proof amount.');
@@ -3732,6 +3808,38 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
                 referenceId: refStr,
                 createdAt: serverTimestamp(),
               });
+
+              if (referrerRef && referrerSnap?.exists()) {
+                const refBonus = computeReferralBonus(amount, REFERRAL_BONUS_PERCENT);
+                if (refBonus > 0) {
+                  const refData = referrerSnap.data();
+                  const refBalBefore = roundCurrency(Number(refData.balance || 0));
+                  const refBalAfter = roundCurrency(refBalBefore + refBonus);
+                  tx.update(referrerRef, {
+                    balance: refBalAfter,
+                    referralEarnings: roundCurrency(Number(refData.referralEarnings || 0) + refBonus),
+                    referralDepositsCount: Number(refData.referralDepositsCount || 0) + 1,
+                    updatedAt: serverTimestamp(),
+                  });
+                  const bonusTxnRef = doc(collection(db, 'transactions'));
+                  const referredLabel = String(proofData.userEmail || userData.email || 'referred user').slice(0, 120);
+                  tx.set(bonusTxnRef, {
+                    id: bonusTxnRef.id,
+                    userId: referrerUid,
+                    userEmail: String(refData.email || '').slice(0, 200),
+                    type: 'Referral Bonus',
+                    description: `${REFERRAL_BONUS_PERCENT}% Referral Bonus from ${referredLabel} deposit`,
+                    reason: `Automatic ${REFERRAL_BONUS_PERCENT}% referral commission on $${amount.toFixed(2)} deposit`,
+                    actorEmail: actor,
+                    amount: refBonus,
+                    balanceBefore: refBalBefore,
+                    balanceAfter: refBalAfter,
+                    method: 'Referral Program',
+                    referenceId: refStr,
+                    createdAt: serverTimestamp(),
+                  });
+                }
+              }
               credited = amount;
             }
 
@@ -4085,6 +4193,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       userTier,
       userStatus,
       customRates,
+      userDiscountPercent,
+      userReferralCode,
+      userReferredByCode,
+      userReferralEarnings,
+      userReferralsCount,
+      userReferralDepositsCount,
       apiKey,
       apiKeyMasked,
       isAuthenticated: Boolean(firebaseUser),
@@ -4167,6 +4281,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       adjustUserBalance,
       toggleUserStatus,
       saveUserCustomRates,
+      saveUserDiscountPercent,
       reviewPaymentProof,
       saveSiteSettings,
       saveCmsConfig,
@@ -4192,6 +4307,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       userTier,
       userStatus,
       customRates,
+      userDiscountPercent,
+      userReferralCode,
+      userReferredByCode,
+      userReferralEarnings,
+      userReferralsCount,
+      userReferralDepositsCount,
       apiKey,
       apiKeyMasked,
       isAdmin,
@@ -4273,6 +4394,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       adjustUserBalance,
       toggleUserStatus,
       saveUserCustomRates,
+      saveUserDiscountPercent,
       reviewPaymentProof,
       saveSiteSettings,
       saveCmsConfig,

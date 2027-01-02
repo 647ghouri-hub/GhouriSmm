@@ -144,19 +144,37 @@ export function AdminServicesPage() {
     for (const s of services) {
       if (s.category) set.add(s.category);
     }
-    return Array.from(set);
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [categories, services]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of services) {
+      if (!s.category) continue;
+      counts.set(s.category, (counts.get(s.category) ?? 0) + 1);
+    }
+    return counts;
+  }, [services]);
+
+  const providerRemovedCount = useMemo(
+    () => services.filter((s) => Boolean(s.providerUnavailable)).length,
+    [services]
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return filterServices(services, '', category, false);
-    return services.filter((svc) => {
-      if (category && category !== 'All' && svc.category !== category) return false;
+    const byCat =
+      category === '__provider_removed__'
+        ? services.filter((svc) => Boolean(svc.providerUnavailable))
+        : filterServices(services, '', category, false);
+    if (!q) return byCat;
+    return byCat.filter((svc) => {
       return (
         svc.name.toLowerCase().includes(q) ||
         svc.category.toLowerCase().includes(q) ||
         String(svc.id).includes(q) ||
         String(svc.providerServiceId || '').toLowerCase().includes(q) ||
+        String(svc.providerName || '').toLowerCase().includes(q) ||
         svc.description.toLowerCase().includes(q)
       );
     });
@@ -168,6 +186,18 @@ export function AdminServicesPage() {
     () => services.filter((s) => s.priceChanged && s.docId).map((s) => s.docId as string),
     [services]
   );
+
+  const filteredKeys = useMemo(() => filtered.map(docKeyOf), [filtered]);
+  const allFilteredSelected =
+    filteredKeys.length > 0 && filteredKeys.every((id) => selectedDocIds.includes(id));
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      setSelectedDocIds((prev) => prev.filter((id) => !filteredKeys.includes(id)));
+    } else {
+      setSelectedDocIds((prev) => Array.from(new Set([...prev, ...filteredKeys])));
+    }
+  };
 
   const toggleSelectAllPage = () => {
     const pageKeys = paged.items.map(docKeyOf);
@@ -702,12 +732,74 @@ export function AdminServicesPage() {
         </div>
       )}
 
-      {/* Margin & Bulk Controls */}
+      {/* Search, Category Filter & Bulk Controls */}
       <div
         className="p-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)] space-y-3"
         style={{ boxShadow: 'var(--shadow)' }}
       >
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        {/* Top Row: Search Bar + Category Filter + Select All in Filter */}
+        <div className="flex flex-col md:flex-row md:items-center gap-2.5 pb-3 border-b border-[var(--border)]">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search service by name, ID, category, or provider..."
+              aria-label="Search admin services"
+              className="w-full pl-9 pr-3 py-2 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
+            />
+          </div>
+
+          <select
+            value={category}
+            onChange={(e) => {
+              setCategory(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter services by category"
+            className="w-full md:w-72 px-3 py-2 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+          >
+            <option value="All">All Categories ({services.length})</option>
+            {providerRemovedCount > 0 && (
+              <option value="__provider_removed__">
+                Removed by Provider ({providerRemovedCount})
+              </option>
+            )}
+            {allCategories.map((p) => (
+              <option key={p} value={p}>
+                {p} ({categoryCounts.get(p) ?? 0})
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            disabled={filtered.length === 0}
+            onClick={toggleSelectAllFiltered}
+            className="px-3 py-2 text-xs font-semibold rounded-md border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--card-hover)] text-[var(--text)] cursor-pointer whitespace-nowrap disabled:opacity-40"
+          >
+            {allFilteredSelected
+              ? `Unselect All (${filtered.length})`
+              : `Select All (${filtered.length})`}
+          </button>
+
+          {selectedDocIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSelectedDocIds([])}
+              className="px-3 py-2 text-xs font-semibold rounded-md border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--card-hover)] text-[var(--text-muted)] cursor-pointer whitespace-nowrap"
+            >
+              Clear ({selectedDocIds.length})
+            </button>
+          )}
+        </div>
+
+        {/* Bottom Row: Bulk Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -750,7 +842,7 @@ export function AdminServicesPage() {
                 value={bulkCategory}
                 onChange={(e) => setBulkCategory(e.target.value)}
                 aria-label="Target bulk category"
-                className="px-2.5 py-1.5 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                className="px-2.5 py-1.5 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] max-w-[200px]"
               >
                 {allCategories.map((c) => (
                   <option key={c} value={c}>
@@ -794,42 +886,8 @@ export function AdminServicesPage() {
               style={{ color: 'var(--danger-text)' }}
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>Delete</span>
+              <span>Delete ({selectedDocIds.length})</span>
             </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={category}
-              onChange={(e) => {
-                setCategory(e.target.value);
-                setPage(1);
-              }}
-              aria-label="Filter services by platform"
-              className="px-3 py-1.5 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
-            >
-              <option value="All">All Platforms</option>
-              {allCategories.map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
-
-            <div className="relative w-56">
-              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setPage(1);
-                }}
-                placeholder="Search catalog..."
-                aria-label="Search admin services"
-                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
-              />
-            </div>
           </div>
         </div>
       </div>

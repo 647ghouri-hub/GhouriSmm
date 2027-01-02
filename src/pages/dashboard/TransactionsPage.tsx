@@ -95,7 +95,7 @@ export function TransactionsPage() {
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-1.5">
-          {(['All', 'Deposit', 'Order', 'Refund', 'Adjustment'] as const).map((tp) => {
+          {(['All', 'Deposit', 'Referral Bonus', 'Order', 'Refund', 'Adjustment'] as const).map((tp) => {
             const active = typeFilter === tp;
             return (
               <button

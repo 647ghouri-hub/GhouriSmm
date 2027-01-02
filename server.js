@@ -893,14 +893,19 @@ function roundCurrency(value, decimals = 4) {
   const factor = Math.pow(10, decimals);
   return Math.round(value * factor) / factor;
 }
-function resolveEffectiveRate(baseRatePer1000, serviceId, customRates) {
+function resolveEffectiveRate(baseRatePer1000, serviceId, customRates, discountPercent = 0) {
   if (customRates) {
     const override = customRates[String(serviceId)];
     if (typeof override === "number" && Number.isFinite(override) && override >= 0) {
       return override;
     }
   }
-  return Number.isFinite(baseRatePer1000) && baseRatePer1000 >= 0 ? baseRatePer1000 : 0;
+  const safeBase = Number.isFinite(baseRatePer1000) && baseRatePer1000 >= 0 ? baseRatePer1000 : 0;
+  const safeDiscount = Number.isFinite(discountPercent) ? Math.min(90, Math.max(0, discountPercent)) : 0;
+  if (safeBase > 0 && safeDiscount > 0) {
+    return roundCurrency(safeBase * (1 - safeDiscount / 100), 4);
+  }
+  return safeBase;
 }
 function calculateOrderCharge(ratePer1000, quantity, serviceType = "Default", runs = 1) {
   if (!Number.isFinite(ratePer1000) || !Number.isFinite(quantity) || quantity <= 0 || ratePer1000 < 0) {
@@ -1000,7 +1005,12 @@ function validateOrderInput(service, link, quantity, userBalance, options) {
       };
     }
   }
-  const effectiveRate = resolveEffectiveRate(service.ratePer1000, service.id, options?.customRates);
+  const effectiveRate = resolveEffectiveRate(
+    service.ratePer1000,
+    service.id,
+    options?.customRates,
+    options?.discountPercent
+  );
   const charge = calculateOrderCharge(effectiveRate, effectiveQuantity, serviceType, runs);
   if (charge > userBalance) {
     return {
@@ -1120,7 +1130,8 @@ function calculateOrderFinancials(params) {
   const effectiveSellRate = resolveEffectiveRate(
     params.sellRatePer1000,
     params.serviceDisplayId,
-    params.customRates
+    params.customRates,
+    params.discountPercent
   );
   const runs = params.serviceType === "Drip-feed" ? Math.max(1, Math.floor(params.runs || 1)) : 1;
   const sellPrice = calculateOrderCharge(effectiveSellRate, params.quantity, params.serviceType, runs);
@@ -2322,6 +2333,23 @@ function invalidateProviderBalanceCache(providerId) {
   }
 }
 
+// src/utils/referrals.ts
+var REFERRAL_BONUS_PERCENT = 5;
+function buildReferralCode(uid) {
+  const cleaned = String(uid || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const suffix = cleaned.slice(0, 8) || "USER0001";
+  return `GH${suffix}`;
+}
+function sanitizeReferralCode(raw) {
+  const cleaned = String(raw || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 24);
+  return cleaned.length >= 4 ? cleaned : "";
+}
+function computeReferralBonus(depositAmount, percent = REFERRAL_BONUS_PERCENT) {
+  if (!Number.isFinite(depositAmount) || depositAmount <= 0) return 0;
+  if (!Number.isFinite(percent) || percent <= 0) return 0;
+  return roundCurrency(depositAmount * percent / 100, 4);
+}
+
 // src/data/mockData.ts
 var INITIAL_SERVICES = [
   {
@@ -3328,11 +3356,13 @@ async function placeOrderServer(params) {
     }
     const userBalance = roundCurrency(Number(userData.balance) || 0, 4);
     const customRates = userData.customRates || {};
+    const discountPercent = Number(userData.discountPercent || 0);
     const check = validateOrderInput(serviceInput, params.link, params.quantity, userBalance, {
       comments: params.comments,
       runs: params.runs,
       interval: params.interval,
-      customRates
+      customRates,
+      discountPercent
     });
     if (!check.valid) {
       throw new Error(check.error || "Order validation failed.");
@@ -3348,7 +3378,8 @@ async function placeOrderServer(params) {
       serviceType,
       runs: params.runs,
       serviceDisplayId: serviceInput.id,
-      customRates
+      customRates,
+      discountPercent
     });
     tx.set(counterRef, { lastOrderNumber: nextNumber, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
     tx.update(userRef, {
@@ -3430,7 +3461,7 @@ async function placeOrderServer(params) {
       orderNumber: nextNumber,
       charge: check.charge,
       isManualService,
-      effectiveRate: resolveEffectiveRate(serviceInput.ratePer1000, serviceInput.id, customRates)
+      effectiveRate: resolveEffectiveRate(serviceInput.ratePer1000, serviceInput.id, customRates, discountPercent)
     };
   });
   if (txResult.isManualService) {
@@ -3742,7 +3773,7 @@ async function syncAllProviderCatalogsAndPrices(params) {
   const settingsSnap = await adminDb.collection("settings").doc("site").get();
   const sData = settingsSnap.data() || {};
   const autoDisableLossRisk = Boolean(sData.autoDisableLossRisk);
-  const autoAdjustPrice = sData.autoAdjustPriceOnRateIncrease !== false;
+  const autoAdjustPrice = true;
   const provSnap = await adminDb.collection("providers").where("enabled", "==", true).get();
   let checkedProviders = 0;
   let changedCount = 0;
@@ -3905,13 +3936,19 @@ async function approveOrRejectPaymentProof(params) {
       throw new Error(`Payment proof ${params.proofId} has already been ${proof.status}.`);
     }
     let amountCredited = 0;
+    let referralBonusCredited = 0;
     if (params.decision === "Approved") {
-      const userRef = adminDb.collection("users").doc(String(proof.userId));
+      const targetUserId = String(proof.userId);
+      const userRef = adminDb.collection("users").doc(targetUserId);
       const userSnap = await tx.get(userRef);
       if (!userSnap.exists) {
         throw new Error("Target user account does not exist.");
       }
       const userData = userSnap.data();
+      const referrerUid = String(userData.referredByUid || "").trim();
+      const hasValidReferrer = Boolean(referrerUid && referrerUid !== targetUserId);
+      const referrerRef = hasValidReferrer ? adminDb.collection("users").doc(referrerUid) : null;
+      const referrerSnap = referrerRef ? await tx.get(referrerRef) : null;
       const amount = roundCurrency(Number(proof.amount) || 0, 4);
       const balanceBefore = roundCurrency(Number(userData.balance) || 0, 4);
       const balanceAfter = roundCurrency(balanceBefore + amount, 4);
@@ -3922,7 +3959,7 @@ async function approveOrRejectPaymentProof(params) {
       });
       tx.set(txnRef, {
         id: txnRef.id,
-        userId: String(proof.userId),
+        userId: targetUserId,
         userEmail: String(proof.userEmail || userData.email || ""),
         type: "Deposit",
         description: `${proof.method} Approved (${proof.referenceId})`,
@@ -3935,20 +3972,54 @@ async function approveOrRejectPaymentProof(params) {
         referenceId: String(proof.referenceId),
         createdAt: FieldValue.serverTimestamp()
       });
+      if (referrerRef && referrerSnap?.exists) {
+        const refBonus = computeReferralBonus(amount, REFERRAL_BONUS_PERCENT);
+        if (refBonus > 0) {
+          const refData = referrerSnap.data();
+          const refBalBefore = roundCurrency(Number(refData.balance) || 0, 4);
+          const refBalAfter = roundCurrency(refBalBefore + refBonus, 4);
+          const refEarningsAfter = roundCurrency((Number(refData.referralEarnings) || 0) + refBonus, 4);
+          const refDepositsAfter = (Number(refData.referralDepositsCount) || 0) + 1;
+          referralBonusCredited = refBonus;
+          tx.update(referrerRef, {
+            balance: refBalAfter,
+            referralEarnings: refEarningsAfter,
+            referralDepositsCount: refDepositsAfter,
+            updatedAt: FieldValue.serverTimestamp()
+          });
+          const bonusTxnRef = adminDb.collection("transactions").doc();
+          const referredLabel = String(proof.userEmail || userData.email || "referred user").slice(0, 120);
+          tx.set(bonusTxnRef, {
+            id: bonusTxnRef.id,
+            userId: referrerUid,
+            userEmail: String(refData.email || ""),
+            type: "Referral Bonus",
+            description: `${REFERRAL_BONUS_PERCENT}% Referral Bonus from ${referredLabel} deposit`,
+            reason: `Automatic ${REFERRAL_BONUS_PERCENT}% referral commission on $${amount.toFixed(2)} deposit`,
+            actorEmail: "system@ghourismm.com",
+            amount: refBonus,
+            balanceBefore: refBalBefore,
+            balanceAfter: refBalAfter,
+            method: "Referral Program",
+            referenceId: String(proof.referenceId || params.proofId),
+            createdAt: FieldValue.serverTimestamp()
+          });
+        }
+      }
     }
     tx.update(proofRef, {
       status: params.decision,
       reviewedBy: params.adminEmail,
       updatedAt: FieldValue.serverTimestamp()
     });
-    return { amountCredited };
+    return { amountCredited, referralBonusCredited };
   });
   await appendAuditLog({
     actorUid: params.adminUid,
     actorEmail: params.adminEmail,
     action: `${params.decision} Payment Proof`,
     target: params.proofId,
-    detail: params.decision === "Approved" ? `Credited $${res.amountCredited.toFixed(2)} via ledger transaction.` : "Rejected manual deposit proof.",
+    detail: params.decision === "Approved" ? `Credited $${res.amountCredited.toFixed(2)} via ledger transaction.${res.referralBonusCredited > 0 ? ` Referral bonus $${res.referralBonusCredited.toFixed(2)} (${REFERRAL_BONUS_PERCENT}%) paid to referrer.` : ""}` : "Rejected manual deposit proof.",
     severity: params.decision === "Rejected" ? "warning" : "info"
   });
   return res;
@@ -4234,6 +4305,12 @@ var userBalanceAdjustSchema = z.object({
 });
 var userCustomRatesSchema = z.object({
   customRates: z.record(z.string().min(1).max(32), z.number().min(0).max(1e6))
+});
+var userDiscountSchema = z.object({
+  discountPercent: z.number().min(0).max(90)
+});
+var referralClaimSchema = z.object({
+  code: z.string().trim().min(4).max(24)
 });
 var userStandingSchema = z.object({
   status: z.enum(["Active", "Suspended"])
@@ -6670,6 +6747,102 @@ apiRouter.patch("/admin/users/:uid/custom-rates", requirePermission("manageUsers
     handleServerError(res, err, "Failed to save custom rates.");
   }
 });
+apiRouter.patch("/admin/users/:uid/discount", requirePermission("manageUsers"), async (req, res) => {
+  const parsed = userDiscountSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Discount percentage must be between 0 and 90." });
+    return;
+  }
+  try {
+    const ref = adminDb.collection("users").doc(req.params.uid);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: "User not found." });
+      return;
+    }
+    const target = snap.data();
+    const oldDiscount = Number(target.discountPercent || 0);
+    const nextDiscount = roundCurrency(parsed.data.discountPercent, 2);
+    await ref.update({
+      discountPercent: nextDiscount,
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    await appendAuditLog({
+      actorUid: req.authUser.uid,
+      actorRole: req.adminRole,
+      actorEmail: String(req.authUser.email || ""),
+      action: "Updated User Discount Bonus",
+      target: String(target.email || req.params.uid),
+      oldValue: `${oldDiscount}%`,
+      newValue: `${nextDiscount}%`,
+      ip: getSafeClientIp(req),
+      detail: `Set automatic service discount bonus to ${nextDiscount}% for ${String(target.email || req.params.uid)}.`
+    });
+    res.json({ ok: true, discountPercent: nextDiscount });
+  } catch (err) {
+    handleServerError(res, err, "Failed to save discount percentage.");
+  }
+});
+apiRouter.post("/referrals/claim", requireAuth, async (req, res) => {
+  const parsed = referralClaimSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid referral code." });
+    return;
+  }
+  try {
+    const cleanCode = sanitizeReferralCode(parsed.data.code);
+    if (!cleanCode) {
+      res.status(400).json({ error: "Invalid referral code." });
+      return;
+    }
+    const myUid = req.authUser.uid;
+    const myCode = buildReferralCode(myUid);
+    if (cleanCode === myCode) {
+      res.status(400).json({ error: "You cannot refer your own account." });
+      return;
+    }
+    const myRef = adminDb.collection("users").doc(myUid);
+    const referrerQuery = await adminDb.collection("users").where("referralCode", "==", cleanCode).limit(1).get();
+    if (referrerQuery.empty) {
+      res.status(404).json({ error: "Referral code not found." });
+      return;
+    }
+    const referrerDoc = referrerQuery.docs[0];
+    if (referrerDoc.id === myUid) {
+      res.status(400).json({ error: "You cannot refer your own account." });
+      return;
+    }
+    const claimed = await adminDb.runTransaction(async (tx) => {
+      const [mySnap, refSnap] = await Promise.all([tx.get(myRef), tx.get(referrerDoc.ref)]);
+      if (!mySnap.exists || !refSnap.exists) {
+        return { ok: false, reason: "Account not found." };
+      }
+      const myData = mySnap.data();
+      if (myData.referredByUid) {
+        return { ok: true, alreadyClaimed: true };
+      }
+      const refData = refSnap.data();
+      tx.update(myRef, {
+        referredByUid: referrerDoc.id,
+        referredByCode: cleanCode,
+        referralCode: String(myData.referralCode || myCode),
+        updatedAt: FieldValue.serverTimestamp()
+      });
+      tx.update(referrerDoc.ref, {
+        referralsCount: (Number(refData.referralsCount) || 0) + 1,
+        updatedAt: FieldValue.serverTimestamp()
+      });
+      return { ok: true, alreadyClaimed: false };
+    });
+    if (!claimed.ok) {
+      res.status(404).json({ error: claimed.reason || "Failed to apply referral code." });
+      return;
+    }
+    res.json({ ok: true, code: cleanCode, alreadyClaimed: Boolean(claimed.alreadyClaimed) });
+  } catch (err) {
+    handleServerError(res, err, "Failed to apply referral code.");
+  }
+});
 apiRouter.post("/admin/payments/:proofId/review", requirePermission("managePayments"), async (req, res) => {
   const parsed = paymentReviewSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -7003,12 +7176,13 @@ publicApiV2Router.post("/", async (req, res) => {
     if (input.action === "services") {
       const svcSnap = await adminDb.collection("services").where("enabled", "==", true).get();
       const customRates = user.customRates || {};
+      const discountPercent = Number(user.discountPercent || 0);
       const list = svcSnap.docs.map((d) => d.data()).sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0)).map((s) => ({
         service: Number(s.displayId),
         name: String(s.name),
         type: String(s.serviceType || "Default"),
         category: String(s.category),
-        rate: resolveEffectiveRate(Number(s.ratePer1000), Number(s.displayId), customRates).toFixed(4),
+        rate: resolveEffectiveRate(Number(s.ratePer1000), Number(s.displayId), customRates, discountPercent).toFixed(4),
         min: String(s.min),
         max: String(s.max),
         refill: Boolean(s.refill),

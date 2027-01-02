@@ -22,6 +22,7 @@ import {
 } from '../../src/utils/autoPurchase.ts';
 import { formatAvgTimeWithUnit } from '../../src/utils/providerParser.ts';
 import { isQuotaExceededError } from '../../src/utils/catalogCache.ts';
+import { computeReferralBonus, REFERRAL_BONUS_PERCENT } from '../../src/utils/referrals.ts';
 import type { OrderStatus, ServiceType } from '../../src/types/smm.ts';
 
 import {
@@ -645,12 +646,14 @@ export async function placeOrderServer(params: {
 
     const userBalance = roundCurrency(Number(userData.balance) || 0, 4);
     const customRates = (userData.customRates as Record<string, number> | undefined) || {};
+    const discountPercent = Number(userData.discountPercent || 0);
 
     const check = validateOrderInput(serviceInput, params.link, params.quantity, userBalance, {
       comments: params.comments,
       runs: params.runs,
       interval: params.interval,
       customRates,
+      discountPercent,
     });
     if (!check.valid) {
       throw new Error(check.error || 'Order validation failed.');
@@ -671,6 +674,7 @@ export async function placeOrderServer(params: {
       runs: params.runs,
       serviceDisplayId: serviceInput.id,
       customRates,
+      discountPercent,
     });
 
     tx.set(counterRef, { lastOrderNumber: nextNumber, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
@@ -766,7 +770,7 @@ export async function placeOrderServer(params: {
       orderNumber: nextNumber,
       charge: check.charge,
       isManualService,
-      effectiveRate: resolveEffectiveRate(serviceInput.ratePer1000, serviceInput.id, customRates),
+      effectiveRate: resolveEffectiveRate(serviceInput.ratePer1000, serviceInput.id, customRates, discountPercent),
     };
   });
 
@@ -1530,13 +1534,20 @@ export async function approveOrRejectPaymentProof(params: {
     }
 
     let amountCredited = 0;
+    let referralBonusCredited = 0;
     if (params.decision === 'Approved') {
-      const userRef = adminDb.collection('users').doc(String(proof.userId));
+      const targetUserId = String(proof.userId);
+      const userRef = adminDb.collection('users').doc(targetUserId);
       const userSnap = await tx.get(userRef);
       if (!userSnap.exists) {
         throw new Error('Target user account does not exist.');
       }
       const userData = userSnap.data()!;
+      const referrerUid = String(userData.referredByUid || '').trim();
+      const hasValidReferrer = Boolean(referrerUid && referrerUid !== targetUserId);
+      const referrerRef = hasValidReferrer ? adminDb.collection('users').doc(referrerUid) : null;
+      const referrerSnap = referrerRef ? await tx.get(referrerRef) : null;
+
       const amount = roundCurrency(Number(proof.amount) || 0, 4);
       const balanceBefore = roundCurrency(Number(userData.balance) || 0, 4);
       const balanceAfter = roundCurrency(balanceBefore + amount, 4);
@@ -1549,7 +1560,7 @@ export async function approveOrRejectPaymentProof(params: {
 
       tx.set(txnRef, {
         id: txnRef.id,
-        userId: String(proof.userId),
+        userId: targetUserId,
         userEmail: String(proof.userEmail || userData.email || ''),
         type: 'Deposit',
         description: `${proof.method} Approved (${proof.referenceId})`,
@@ -1562,6 +1573,43 @@ export async function approveOrRejectPaymentProof(params: {
         referenceId: String(proof.referenceId),
         createdAt: FieldValue.serverTimestamp(),
       });
+
+      if (referrerRef && referrerSnap?.exists) {
+        const refBonus = computeReferralBonus(amount, REFERRAL_BONUS_PERCENT);
+        if (refBonus > 0) {
+          const refData = referrerSnap.data()!;
+          const refBalBefore = roundCurrency(Number(refData.balance) || 0, 4);
+          const refBalAfter = roundCurrency(refBalBefore + refBonus, 4);
+          const refEarningsAfter = roundCurrency((Number(refData.referralEarnings) || 0) + refBonus, 4);
+          const refDepositsAfter = (Number(refData.referralDepositsCount) || 0) + 1;
+          referralBonusCredited = refBonus;
+
+          tx.update(referrerRef, {
+            balance: refBalAfter,
+            referralEarnings: refEarningsAfter,
+            referralDepositsCount: refDepositsAfter,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+
+          const bonusTxnRef = adminDb.collection('transactions').doc();
+          const referredLabel = String(proof.userEmail || userData.email || 'referred user').slice(0, 120);
+          tx.set(bonusTxnRef, {
+            id: bonusTxnRef.id,
+            userId: referrerUid,
+            userEmail: String(refData.email || ''),
+            type: 'Referral Bonus',
+            description: `${REFERRAL_BONUS_PERCENT}% Referral Bonus from ${referredLabel} deposit`,
+            reason: `Automatic ${REFERRAL_BONUS_PERCENT}% referral commission on $${amount.toFixed(2)} deposit`,
+            actorEmail: 'system@ghourismm.com',
+            amount: refBonus,
+            balanceBefore: refBalBefore,
+            balanceAfter: refBalAfter,
+            method: 'Referral Program',
+            referenceId: String(proof.referenceId || params.proofId),
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        }
+      }
     }
 
     tx.update(proofRef, {
@@ -1570,7 +1618,7 @@ export async function approveOrRejectPaymentProof(params: {
       updatedAt: FieldValue.serverTimestamp(),
     });
 
-    return { amountCredited };
+    return { amountCredited, referralBonusCredited };
   });
 
   await appendAuditLog({
@@ -1580,7 +1628,11 @@ export async function approveOrRejectPaymentProof(params: {
     target: params.proofId,
     detail:
       params.decision === 'Approved'
-        ? `Credited $${res.amountCredited.toFixed(2)} via ledger transaction.`
+        ? `Credited $${res.amountCredited.toFixed(2)} via ledger transaction.${
+            res.referralBonusCredited > 0
+              ? ` Referral bonus $${res.referralBonusCredited.toFixed(2)} (${REFERRAL_BONUS_PERCENT}%) paid to referrer.`
+              : ''
+          }`
         : 'Rejected manual deposit proof.',
     severity: params.decision === 'Rejected' ? 'warning' : 'info',
   });

@@ -67,6 +67,7 @@ publicApiV2Router.post('/', async (req, res) => {
     if (input.action === 'services') {
       const svcSnap = await adminDb.collection('services').where('enabled', '==', true).get();
       const customRates = (user.customRates as Record<string, number> | undefined) || {};
+      const discountPercent = Number(user.discountPercent || 0);
       const list = svcSnap.docs
         .map((d) => d.data())
         .sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0))
@@ -75,7 +76,7 @@ publicApiV2Router.post('/', async (req, res) => {
           name: String(s.name),
           type: String(s.serviceType || 'Default'),
           category: String(s.category),
-          rate: resolveEffectiveRate(Number(s.ratePer1000), Number(s.displayId), customRates).toFixed(4),
+          rate: resolveEffectiveRate(Number(s.ratePer1000), Number(s.displayId), customRates, discountPercent).toFixed(4),
           min: String(s.min),
           max: String(s.max),
           refill: Boolean(s.refill),

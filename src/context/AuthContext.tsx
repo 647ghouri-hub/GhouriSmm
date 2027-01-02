@@ -19,6 +19,7 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
+import { buildReferralCode, clearPendingReferralCode, readPendingReferralCode } from '../utils/referrals';
 import { auth, db, googleProvider } from '../lib/firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
 import type { AdminPermissions, AdminRole } from '../types/smm';
@@ -284,6 +285,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           .slice(0, 120);
         const cleanPhotoUrl = (firebaseUser.photoURL || '').slice(0, 500);
 
+        const generatedRefCode = buildReferralCode(firebaseUser.uid);
+
         if (!existingSnap.exists()) {
           await setDoc(userRef, {
             uid: firebaseUser.uid,
@@ -298,28 +301,59 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             totalSpent: 0,
             ordersCount: 0,
             customRates: {},
+            discountPercent: 0,
+            referralCode: generatedRefCode,
+            referralEarnings: 0,
+            referralsCount: 0,
+            referralDepositsCount: 0,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
             lastLogin: serverTimestamp(),
           });
         } else if (resolved.role === 'owner' || resolved.role === 'admin') {
+          const existingRefCode = existingSnap.data()?.referralCode;
           await updateDoc(userRef, {
             email: emailLower || firebaseUser.email || '',
             displayName: cleanDisplayName,
             name: cleanDisplayName,
             photoURL: cleanPhotoUrl,
             role: resolved.role,
+            ...(existingRefCode ? {} : { referralCode: generatedRefCode }),
             lastLogin: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
         } else {
+          const existingRefCode = existingSnap.data()?.referralCode;
           await updateDoc(userRef, {
             displayName: cleanDisplayName,
             name: cleanDisplayName,
             photoURL: cleanPhotoUrl,
+            ...(existingRefCode ? {} : { referralCode: generatedRefCode }),
             lastLogin: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+        }
+
+        // Claim any pending referral code once after user document exists
+        const pendingRefCode = readPendingReferralCode();
+        const alreadyReferred = Boolean(existingSnap.exists() && existingSnap.data()?.referredByUid);
+        if (pendingRefCode && !alreadyReferred) {
+          try {
+            const idToken = await firebaseUser.getIdToken();
+            const claimRes = await fetch('/api/referrals/claim', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({ code: pendingRefCode }),
+            });
+            if (claimRes.ok || claimRes.status === 400 || claimRes.status === 404) {
+              clearPendingReferralCode();
+            }
+          } catch {
+            // Keep pending code in localStorage so it retries on next reload if offline
+          }
         }
         setUserDocSyncError(null);
       } catch (err) {

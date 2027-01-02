@@ -86,6 +86,7 @@ export function calculateOrderFinancials(params: {
   runs?: number;
   serviceDisplayId: number | string;
   customRates?: Record<string, number>;
+  discountPercent?: number;
 }): {
   sellPrice: number;
   providerCost: number;
@@ -95,7 +96,8 @@ export function calculateOrderFinancials(params: {
   const effectiveSellRate = resolveEffectiveRate(
     params.sellRatePer1000,
     params.serviceDisplayId,
-    params.customRates
+    params.customRates,
+    params.discountPercent
   );
   const runs = params.serviceType === 'Drip-feed' ? Math.max(1, Math.floor(params.runs || 1)) : 1;
   const sellPrice = calculateOrderCharge(effectiveSellRate, params.quantity, params.serviceType, runs);

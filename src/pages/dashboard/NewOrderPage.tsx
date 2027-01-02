@@ -109,6 +109,7 @@ export function NewOrderPage() {
     categories,
     userBalance,
     customRates,
+    userDiscountPercent,
     siteSettings,
     displayCurrency,
     convertToDisplay,
@@ -120,9 +121,10 @@ export function NewOrderPage() {
 
   const formatRateBadge = (amountInBase: number, svcType: string) => {
     const converted = convertToDisplay(amountInBase);
+    const digits = converted > 0 && converted < 0.05 ? 4 : 2;
     const num = converted.toLocaleString('en-US', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
     });
     const unit = svcType === 'Package' ? 'per package' : 'per 1000';
     return `${displayCurrency} ${num} ${unit}`;
@@ -130,7 +132,7 @@ export function NewOrderPage() {
 
   const enabledServices = useMemo(() => {
     return services.filter((s) => {
-      if (!s.enabled || isRemovedFreeService(s)) return false;
+      if (!s.enabled || s.providerUnavailable || isRemovedFreeService(s)) return false;
       const cat = categories.find((c) => c.name === s.category);
       return cat ? cat.enabled : true;
     });
@@ -444,10 +446,11 @@ export function NewOrderPage() {
   const interval = serviceType === 'Drip-feed' ? Number(intervalStr) || 0 : undefined;
 
   const effectiveRate = selectedService
-    ? resolveEffectiveRate(selectedService.ratePer1000, selectedService.id, customRates)
+    ? resolveEffectiveRate(selectedService.ratePer1000, selectedService.id, customRates, userDiscountPercent)
     : 0;
 
   const hasCustomRate = Boolean(selectedService && customRates[String(selectedService.id)] !== undefined);
+  const hasDiscountBonus = Boolean(selectedService && !hasCustomRate && userDiscountPercent > 0);
 
   const charge = selectedService
     ? calculateOrderCharge(effectiveRate, effectiveQuantityInput, serviceType, runs)
@@ -458,6 +461,7 @@ export function NewOrderPage() {
     runs,
     interval,
     customRates,
+    discountPercent: userDiscountPercent,
   });
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -712,7 +716,12 @@ export function NewOrderPage() {
                 ) : (
                   displayedServices.map((s) => {
                     const active = s.id === selectedService?.id;
-                    const userRate = resolveEffectiveRate(s.ratePer1000, s.id, customRates);
+                    const userRate = resolveEffectiveRate(
+                      s.ratePer1000,
+                      s.id,
+                      customRates,
+                      userDiscountPercent
+                    );
                     return (
                       <button
                         key={s.docId || s.id}
@@ -975,7 +984,13 @@ export function NewOrderPage() {
               <div className="grid grid-cols-2 gap-3 pt-1">
                 <div className="p-3 rounded-[calc(var(--radius)-2px)] border border-[var(--border)] bg-[var(--surface)] min-w-0">
                   <span className="text-xs text-[var(--text-muted)] block">
-                    {hasCustomRate ? 'Your Custom Rate' : serviceType === 'Package' ? 'Package Price' : 'Rate per 1,000'}
+                    {hasCustomRate
+                      ? 'Your Custom Rate'
+                      : hasDiscountBonus
+                        ? `Rate (${userDiscountPercent}% Bonus Off)`
+                        : serviceType === 'Package'
+                          ? 'Package Price'
+                          : 'Rate per 1,000'}
                   </span>
                   <span className="text-base sm:text-lg font-mono font-bold text-[var(--primary)] tabular-nums">
                     {formatPrice(effectiveRate, effectiveRate > 0 && effectiveRate < 0.05 ? 4 : 2)}

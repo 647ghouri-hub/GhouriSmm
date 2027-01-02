@@ -93,8 +93,10 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'name', 'displayName', 'photoURL', 'email', 'role', 'tier', 'status',
-          'balance', 'totalSpent', 'ordersCount', 'customRates', 'apiKeyMasked',
-          'createdAt', 'updatedAt', 'lastLogin'
+          'balance', 'totalSpent', 'ordersCount', 'customRates', 'discountPercent',
+          'referralCode', 'referredByUid', 'referredByCode',
+          'referralEarnings', 'referralsCount', 'referralDepositsCount',
+          'apiKeyMasked', 'createdAt', 'updatedAt', 'lastLogin'
         ])
         && data.uid == userId
         && isValidId(data.uid)
@@ -109,6 +111,13 @@ service cloud.firestore {
         && data.totalSpent is number && data.totalSpent >= 0
         && data.ordersCount is number && data.ordersCount >= 0
         && isOptionalMap(data, 'customRates')
+        && (!('discountPercent' in data) || (data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 90))
+        && isOptionalString(data, 'referralCode', 32)
+        && isOptionalString(data, 'referredByUid', 128)
+        && isOptionalString(data, 'referredByCode', 32)
+        && (!('referralEarnings' in data) || (data.referralEarnings is number && data.referralEarnings >= 0))
+        && (!('referralsCount' in data) || (data.referralsCount is number && data.referralsCount >= 0))
+        && (!('referralDepositsCount' in data) || (data.referralDepositsCount is number && data.referralDepositsCount >= 0))
         && isOptionalString(data, 'apiKeyMasked', 64)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
@@ -356,7 +365,7 @@ service cloud.firestore {
         && isValidId(data.id)
         && isValidId(data.userId)
         && isOptionalString(data, 'userEmail', 200)
-        && data.type in ['Deposit', 'Order', 'Refund', 'Adjustment']
+        && data.type in ['Deposit', 'Order', 'Refund', 'Adjustment', 'Referral Bonus']
         && data.description is string && data.description.size() >= 1 && data.description.size() <= 300
         && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 300
         && data.actorEmail is string && data.actorEmail.size() >= 1 && data.actorEmail.size() <= 200
@@ -415,6 +424,11 @@ service cloud.firestore {
         && incoming().balance == 0
         && incoming().totalSpent == 0
         && incoming().ordersCount == 0
+        && incoming().get('discountPercent', 0) == 0
+        && incoming().get('referralEarnings', 0) == 0
+        && incoming().get('referralsCount', 0) == 0
+        && incoming().get('referralDepositsCount', 0) == 0
+        && !('referredByUid' in incoming())
         && incoming().status == 'Active'
         && (
           incoming().role == 'user' ||
@@ -434,7 +448,9 @@ service cloud.firestore {
             && incoming().email == existing().email
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'displayName', 'photoURL', 'role', 'tier', 'status',
-              'balance', 'customRates', 'lastLogin', 'updatedAt'
+              'balance', 'customRates', 'discountPercent',
+              'referralEarnings', 'referralDepositsCount',
+              'lastLogin', 'updatedAt'
             ])
             && isAdmin()
           ) ||
@@ -442,7 +458,8 @@ service cloud.firestore {
             isSelf(userId)
             && incoming().role == existing().role
             && incoming().balance == existing().balance
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'displayName', 'photoURL', 'lastLogin', 'updatedAt'])
+            && (!('referralCode' in existing()) || incoming().get('referralCode', '') == existing().get('referralCode', ''))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'displayName', 'photoURL', 'referralCode', 'lastLogin', 'updatedAt'])
           )
         );
 

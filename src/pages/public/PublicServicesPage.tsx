@@ -56,7 +56,7 @@ export function PublicServicesPage() {
   const visibleServices = useMemo(() => {
     const enabledCatNames = new Map(categories.map((c) => [c.name, c.enabled]));
     return services.filter((s) => {
-      if (!s.enabled || isRemovedFreeService(s)) return false;
+      if (!s.enabled || s.providerUnavailable || isRemovedFreeService(s)) return false;
       const catEnabled = enabledCatNames.get(s.category);
       return catEnabled !== undefined ? catEnabled : true;
     });

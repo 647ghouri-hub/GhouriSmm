@@ -140,6 +140,14 @@ export const userCustomRatesSchema = z.object({
   customRates: z.record(z.string().min(1).max(32), z.number().min(0).max(1_000_000)),
 });
 
+export const userDiscountSchema = z.object({
+  discountPercent: z.number().min(0).max(90),
+});
+
+export const referralClaimSchema = z.object({
+  code: z.string().trim().min(4).max(24),
+});
+
 export const userStandingSchema = z.object({
   status: z.enum(['Active', 'Suspended']),
 });

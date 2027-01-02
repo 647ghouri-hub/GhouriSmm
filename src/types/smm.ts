@@ -29,7 +29,7 @@ export type RefillStatus = 'None' | 'Requested' | 'Processing' | 'Completed' | '
 export type TicketStatus = 'Open' | 'Answered' | 'Closed';
 export type TicketPriority = 'Low' | 'Medium' | 'High';
 
-export type TransactionType = 'Deposit' | 'Order' | 'Refund' | 'Adjustment';
+export type TransactionType = 'Deposit' | 'Order' | 'Refund' | 'Adjustment' | 'Referral Bonus';
 export type PaymentProofStatus = 'Pending' | 'Approved' | 'Rejected';
 
 export type AdminRole = 'owner' | 'admin' | 'user';
@@ -260,6 +260,13 @@ export interface AdminUser {
   joinedAtMs?: number;
   tier: 'Standard' | 'Reseller' | 'VIP';
   customRates?: Record<string, number>;
+  discountPercent?: number;
+  referralCode?: string;
+  referredByUid?: string;
+  referredByCode?: string;
+  referralEarnings?: number;
+  referralsCount?: number;
+  referralDepositsCount?: number;
   apiKeyMasked?: string;
 }
 

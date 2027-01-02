@@ -11,7 +11,7 @@ import {
   isRemovedFreeService,
   serviceMatchesFilter,
 } from '../../utils/catalog';
-import { paginateItems } from '../../utils/smm';
+import { paginateItems, resolveEffectiveRate } from '../../utils/smm';
 
 const PLATFORM_TABS: Array<{ key: CatalogFilterKey; label: string }> = [
   { key: 'free', label: 'Free Services' },
@@ -29,7 +29,7 @@ const PLATFORM_TABS: Array<{ key: CatalogFilterKey; label: string }> = [
 ];
 
 export function DashboardServicesPage() {
-  const { services, categories, formatPrice } = useAppState();
+  const { services, categories, customRates, userDiscountPercent, formatPrice } = useAppState();
   const [selectedTab, setSelectedTab] = useState<CatalogFilterKey | null>(null);
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
@@ -37,7 +37,7 @@ export function DashboardServicesPage() {
   const visibleServices = useMemo(() => {
     const enabledCatNames = new Map(categories.map((c) => [c.name, c.enabled]));
     return services.filter((s) => {
-      if (!s.enabled || isRemovedFreeService(s)) return false;
+      if (!s.enabled || s.providerUnavailable || isRemovedFreeService(s)) return false;
       const catEnabled = enabledCatNames.get(s.category);
       return catEnabled !== undefined ? catEnabled : true;
     });
@@ -102,11 +102,23 @@ export function DashboardServicesPage() {
       key: 'rate',
       header: 'Rate / 1K',
       align: 'right',
-      render: (s) => (
-        <span className="font-mono font-semibold text-[var(--primary)] tabular-nums">
-          {formatPrice(s.ratePer1000, s.ratePer1000 > 0 && s.ratePer1000 < 0.05 ? 4 : 2)}
-        </span>
-      ),
+      render: (s) => {
+        const effRate = resolveEffectiveRate(s.ratePer1000, s.id, customRates, userDiscountPercent);
+        const isDiscounted = effRate < s.ratePer1000 - 0.00001;
+        const decimals = (v: number) => (v > 0 && v < 0.05 ? 4 : 2);
+        return (
+          <div className="inline-flex flex-col items-end">
+            <span className="font-mono font-semibold text-[var(--primary)] tabular-nums">
+              {formatPrice(effRate, decimals(effRate))}
+            </span>
+            {isDiscounted && (
+              <span className="font-mono text-[10px] text-[var(--text-muted)] line-through tabular-nums">
+                {formatPrice(s.ratePer1000, decimals(s.ratePer1000))}
+              </span>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: 'bounds',

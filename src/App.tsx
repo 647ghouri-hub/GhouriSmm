@@ -29,6 +29,7 @@ import { DashboardOverview } from './pages/dashboard/DashboardOverview';
 import { DashboardServicesPage } from './pages/dashboard/DashboardServicesPage';
 import { NewOrderPage } from './pages/dashboard/NewOrderPage';
 import { OrdersPage } from './pages/dashboard/OrdersPage';
+import { ReferralsPage } from './pages/dashboard/ReferralsPage';
 import { TicketsPage } from './pages/dashboard/TicketsPage';
 import { TransactionsPage } from './pages/dashboard/TransactionsPage';
 import { ForgotPasswordPage, LoginPage, SignupPage } from './pages/public/AuthPages';
@@ -161,6 +162,7 @@ function AppRouterContent() {
               {/* Auth Split-Screen Routes */}
               <Route path="/login" element={<LoginPage />} />
               <Route path="/signup" element={<SignupPage />} />
+              <Route path="/register" element={<SignupPage />} />
               <Route path="/forgot-password" element={<ForgotPasswordPage />} />
               <Route path="/admin/login" element={<AdminLoginPage />} />
 
@@ -178,6 +180,7 @@ function AppRouterContent() {
                 <Route path="orders" element={<OrdersPage />} />
                 <Route path="services" element={<DashboardServicesPage />} />
                 <Route path="add-funds" element={<AddFundsPage />} />
+                <Route path="referrals" element={<ReferralsPage />} />
                 <Route path="transactions" element={<TransactionsPage />} />
                 <Route path="tickets" element={<TicketsPage />} />
                 <Route path="api" element={<ApiPage />} />

@@ -9,10 +9,15 @@ import {
   getPrimaryCatalogGroup,
   getServiceTypeSortRank,
   getServicesForExactCategory,
+  INSTAGRAM_LIKES_CATEGORY,
   INSTAGRAM_TARGETED_CATEGORY,
+  INSTAGRAM_TARGETED_LIKES_CATEGORY,
   isRemovedFreeService,
   serviceMatchesFilter,
   shortenServiceName,
+  TIKTOK_PAK_SPONSOR_FOLLOWERS_CATEGORY,
+  TIKTOK_PAK_SPONSOR_LIKES_CATEGORY,
+  TIKTOK_PAK_SPONSOR_VIEWS_CATEGORY,
 } from './catalog.ts';
 import type { SmmService } from '../types/smm.ts';
 
@@ -258,7 +263,7 @@ test('services within each platform sort by Followers/Subscribers -> Watch Time 
   assert.equal(getServiceTypeSortRank(ytList[0]), 4);
 });
 
-test('merges platform Comments categories and Instagram Targeted Country Services with USA first', () => {
+test('merges platform Comments categories and splits Instagram Targeted Country Followers vs Likes with USA first', () => {
   const list: SmmService[] = [
     makeService({ id: 8198, category: '100 FREE Views [ Limited Time ]', name: 'Instagram Views', sortOrder: 1 }),
     makeService({ id: 2, category: 'Premium Services', name: 'Manual VIP', sortOrder: 2, isManual: true }),
@@ -279,6 +284,9 @@ test('merges platform Comments categories and Instagram Targeted Country Service
     makeService({ id: 28, category: 'Instagram Views', name: 'IG Normal Views', sortOrder: 32 }),
     makeService({ id: 29, category: 'Instagram Saves', name: 'IG Saves', sortOrder: 33 }),
     makeService({ id: 30, category: 'Instagram Followers', name: 'IG Targeted Brazil Followers', sortOrder: 4 }),
+    makeService({ id: 31, category: 'Instagram Reels Likes', name: 'IG Reels Fast Likes', sortOrder: 34 }),
+    makeService({ id: 32, category: 'Instagram USA Likes', name: 'IG USA Real Likes', sortOrder: 50 }),
+    makeService({ id: 33, category: 'Instagram Arab Views', name: 'IG Arab Reel Views', sortOrder: 12 }),
     makeService({ id: 40, category: 'Facebook Likes', name: 'FB Likes', sortOrder: 40 }),
     makeService({ id: 50, category: 'YouTube Views', name: 'YT Views', sortOrder: 50 }),
     makeService({ id: 60, category: 'Subscriptions', name: 'Netflix 1 Month', sortOrder: 60 }),
@@ -294,11 +302,12 @@ test('merges platform Comments categories and Instagram Targeted Country Service
     'TikTok Comments',
     'TikTok Shares',
     'Instagram Followers',
-    'Instagram Likes',
+    INSTAGRAM_LIKES_CATEGORY,
     'Instagram Views',
     'Instagram Comments',
     'Instagram Saves',
     INSTAGRAM_TARGETED_CATEGORY,
+    INSTAGRAM_TARGETED_LIKES_CATEGORY,
     'Facebook Likes',
     'YouTube Views',
     'Subscriptions',
@@ -306,7 +315,11 @@ test('merges platform Comments categories and Instagram Targeted Country Service
 
   assert.equal(getDisplayCategoryName(list[3]), 'TikTok Comments');
   assert.equal(getDisplayCategoryName(list[8]), INSTAGRAM_TARGETED_CATEGORY);
+  assert.equal(getDisplayCategoryName(list[9]), INSTAGRAM_TARGETED_LIKES_CATEGORY);
   assert.equal(getDisplayCategoryName(list[18]), INSTAGRAM_TARGETED_CATEGORY);
+  assert.equal(getDisplayCategoryName(list[19]), INSTAGRAM_LIKES_CATEGORY);
+  assert.equal(getDisplayCategoryName(list[20]), INSTAGRAM_TARGETED_LIKES_CATEGORY);
+  assert.equal(getDisplayCategoryName(list[21]), INSTAGRAM_TARGETED_LIKES_CATEGORY);
 
   const ttComments = getServicesForExactCategory(list, 'tiktok', 'TikTok Comments');
   assert.deepEqual(ttComments.map((s) => s.id), [10, 11, 12]);
@@ -314,7 +327,53 @@ test('merges platform Comments categories and Instagram Targeted Country Service
   const igComments = getServicesForExactCategory(list, 'instagram', 'Instagram Comments');
   assert.deepEqual(igComments.map((s) => s.id), [24, 25]);
 
-  const igTargeted = getServicesForExactCategory(list, 'instagram', INSTAGRAM_TARGETED_CATEGORY);
-  assert.deepEqual(igTargeted.map((s) => s.id), [23, 20, 21, 22, 30]);
+  const igLikes = getServicesForExactCategory(list, 'instagram', INSTAGRAM_LIKES_CATEGORY);
+  assert.deepEqual(igLikes.map((s) => s.id), [27, 31]);
+
+  const igTargetedFollowers = getServicesForExactCategory(list, 'instagram', INSTAGRAM_TARGETED_CATEGORY);
+  assert.deepEqual(igTargetedFollowers.map((s) => s.id), [23, 20, 22, 30]);
+
+  const igTargetedLikes = getServicesForExactCategory(list, 'instagram', INSTAGRAM_TARGETED_LIKES_CATEGORY);
+  assert.deepEqual(igTargetedLikes.map((s) => s.id), [32, 21, 33]);
 });
+
+test('groups TikTok real sponsor services into PAK REAL SPONSOR Followers, Likes, and Views (including bold Unicode)', () => {
+  const list: SmmService[] = [
+    makeService({ id: 1, category: 'TikTok Real Sponsor Followers', name: 'TT Sponsor Followers', sortOrder: 10 }),
+    makeService({ id: 2, category: 'TikTok Followers [Ads]', name: 'TikTok 𝐅𝐨𝐥𝐥𝐨𝐰𝐞𝐫𝐬 [ 𝐒𝐩𝐨𝐧𝐬𝐨𝐫 𝐀𝐝𝐬 ]', sortOrder: 11 }),
+    makeService({ id: 3, category: 'TikTok Real Sponser Likes', name: 'TT Real Likes', sortOrder: 20 }),
+    makeService({ id: 4, category: 'TikTok Likes', name: 'TikTok 𝐋𝐢𝐤𝐞𝐬 [ 𝐒𝐩𝐨𝐧𝐬𝐨𝐫 ]', sortOrder: 21 }),
+    makeService({ id: 5, category: 'TikTok Views', name: 'TikTok » 𝐕𝐢𝐞𝐰𝐬 – 𝐑𝐞𝐚𝐥 𝐅𝐨𝐫 𝐘𝐨𝐮 [ 𝐒𝐩𝐨𝐧𝐬𝐨𝐫 𝐀𝐝𝐬 ]', sortOrder: 30 }),
+    makeService({ id: 6, category: 'TikTok Real Views', name: 'TT Normal Views', sortOrder: 31 }),
+  ];
+
+  assert.equal(getDisplayCategoryName(list[0]), TIKTOK_PAK_SPONSOR_FOLLOWERS_CATEGORY);
+  assert.equal(getDisplayCategoryName(list[1]), TIKTOK_PAK_SPONSOR_FOLLOWERS_CATEGORY);
+  assert.equal(getDisplayCategoryName(list[2]), TIKTOK_PAK_SPONSOR_LIKES_CATEGORY);
+  assert.equal(getDisplayCategoryName(list[3]), TIKTOK_PAK_SPONSOR_LIKES_CATEGORY);
+  assert.equal(getDisplayCategoryName(list[4]), TIKTOK_PAK_SPONSOR_VIEWS_CATEGORY);
+  assert.equal(getDisplayCategoryName(list[5]), 'TikTok Real Views');
+
+  const ttCats = buildRealCategoryOptions(list, 'tiktok').map((c) => c.name);
+  assert.deepEqual(ttCats, [
+    TIKTOK_PAK_SPONSOR_FOLLOWERS_CATEGORY,
+    TIKTOK_PAK_SPONSOR_LIKES_CATEGORY,
+    TIKTOK_PAK_SPONSOR_VIEWS_CATEGORY,
+    'TikTok Real Views',
+  ]);
+
+  assert.deepEqual(
+    getServicesForExactCategory(list, 'tiktok', TIKTOK_PAK_SPONSOR_FOLLOWERS_CATEGORY).map((s) => s.id),
+    [1, 2]
+  );
+  assert.deepEqual(
+    getServicesForExactCategory(list, 'tiktok', TIKTOK_PAK_SPONSOR_LIKES_CATEGORY).map((s) => s.id),
+    [3, 4]
+  );
+  assert.deepEqual(
+    getServicesForExactCategory(list, 'tiktok', TIKTOK_PAK_SPONSOR_VIEWS_CATEGORY).map((s) => s.id),
+    [5]
+  );
+});
+
 

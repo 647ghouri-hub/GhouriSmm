@@ -1,9 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, CheckCircle2, Eye, EyeOff, Loader2, Lock, Mail, User, Zap } from 'lucide-react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, ArrowRight, CheckCircle2, Eye, EyeOff, Gift, Loader2, Lock, Mail, User, Zap } from 'lucide-react';
 import { ThemeSwitcher } from '../../components/ui/ThemeSwitcher';
 import { useAppState } from '../../context/AppStateContext';
 import { useAuth } from '../../context/AuthContext';
+import {
+  readPendingReferralCode,
+  sanitizeReferralCode,
+  savePendingReferralCode,
+} from '../../utils/referrals';
 
 interface AuthShellProps {
   title: string;
@@ -288,11 +293,21 @@ export function SignupPage() {
   const { loading, isAuthenticated, isAdmin } = useAuth();
   const { signInWithGoogle, signUpWithEmail } = useAppState();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [refCode, setRefCode] = useState(() => readPendingReferralCode());
+
+  useEffect(() => {
+    const fromUrl = sanitizeReferralCode(searchParams.get('ref'));
+    if (fromUrl) {
+      savePendingReferralCode(fromUrl);
+      setRefCode(fromUrl);
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     if (!loading && isAuthenticated) {
@@ -339,6 +354,17 @@ export function SignupPage() {
       subtitle="Start ordering wholesale social campaigns in under 60 seconds."
     >
       <div className="space-y-4">
+        {refCode && (
+          <div
+            className="p-3 rounded-[var(--radius)] border border-[var(--border)] flex items-center gap-2.5 text-xs font-medium"
+            style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--primary)' }}
+          >
+            <Gift className="w-4 h-4 shrink-0" />
+            <span>
+              Invited with referral code <strong className="font-mono">{refCode}</strong>.
+            </span>
+          </div>
+        )}
         <button
           type="button"
           disabled={submitting}

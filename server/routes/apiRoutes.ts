@@ -76,12 +76,15 @@ import {
   paymentReviewSchema,
   providerCreateSchema,
   providerUpdateSchema,
+  referralClaimSchema,
   serviceUpdateSchema,
   settingsUpdateSchema,
   userBalanceAdjustSchema,
   userCustomRatesSchema,
+  userDiscountSchema,
   userStandingSchema,
 } from '../validation.ts';
+import { buildReferralCode, sanitizeReferralCode } from '../../src/utils/referrals.ts';
 import { computeResellerPrice, detectPriceChange, roundCurrency, safeSliceText } from '../../src/utils/smm.ts';
 import { isServiceLossRisk, redactApiKeyFromText } from '../../src/utils/autoPurchase.ts';
 import { formatAvgTimeWithUnit, normalizeProviderUrl } from '../../src/utils/providerParser.ts';
@@ -2580,6 +2583,114 @@ apiRouter.patch('/admin/users/:uid/custom-rates', requirePermission('manageUsers
     res.json({ ok: true });
   } catch (err) {
     handleServerError(res, err, 'Failed to save custom rates.');
+  }
+});
+
+apiRouter.patch('/admin/users/:uid/discount', requirePermission('manageUsers'), async (req: AuthenticatedRequest, res) => {
+  const parsed = userDiscountSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Discount percentage must be between 0 and 90.' });
+    return;
+  }
+  try {
+    const ref = adminDb.collection('users').doc(req.params.uid);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    const target = snap.data()!;
+    const oldDiscount = Number(target.discountPercent || 0);
+    const nextDiscount = roundCurrency(parsed.data.discountPercent, 2);
+    await ref.update({
+      discountPercent: nextDiscount,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    await appendAuditLog({
+      actorUid: req.authUser!.uid,
+      actorRole: req.adminRole,
+      actorEmail: String(req.authUser!.email || ''),
+      action: 'Updated User Discount Bonus',
+      target: String(target.email || req.params.uid),
+      oldValue: `${oldDiscount}%`,
+      newValue: `${nextDiscount}%`,
+      ip: getSafeClientIp(req),
+      detail: `Set automatic service discount bonus to ${nextDiscount}% for ${String(target.email || req.params.uid)}.`,
+    });
+    res.json({ ok: true, discountPercent: nextDiscount });
+  } catch (err) {
+    handleServerError(res, err, 'Failed to save discount percentage.');
+  }
+});
+
+apiRouter.post('/referrals/claim', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const parsed = referralClaimSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid referral code.' });
+    return;
+  }
+  try {
+    const cleanCode = sanitizeReferralCode(parsed.data.code);
+    if (!cleanCode) {
+      res.status(400).json({ error: 'Invalid referral code.' });
+      return;
+    }
+
+    const myUid = req.authUser!.uid;
+    const myCode = buildReferralCode(myUid);
+    if (cleanCode === myCode) {
+      res.status(400).json({ error: 'You cannot refer your own account.' });
+      return;
+    }
+
+    const myRef = adminDb.collection('users').doc(myUid);
+    const referrerQuery = await adminDb
+      .collection('users')
+      .where('referralCode', '==', cleanCode)
+      .limit(1)
+      .get();
+
+    if (referrerQuery.empty) {
+      res.status(404).json({ error: 'Referral code not found.' });
+      return;
+    }
+
+    const referrerDoc = referrerQuery.docs[0];
+    if (referrerDoc.id === myUid) {
+      res.status(400).json({ error: 'You cannot refer your own account.' });
+      return;
+    }
+
+    const claimed = await adminDb.runTransaction(async (tx) => {
+      const [mySnap, refSnap] = await Promise.all([tx.get(myRef), tx.get(referrerDoc.ref)]);
+      if (!mySnap.exists || !refSnap.exists) {
+        return { ok: false, reason: 'Account not found.' };
+      }
+      const myData = mySnap.data()!;
+      if (myData.referredByUid) {
+        return { ok: true, alreadyClaimed: true };
+      }
+      const refData = refSnap.data()!;
+      tx.update(myRef, {
+        referredByUid: referrerDoc.id,
+        referredByCode: cleanCode,
+        referralCode: String(myData.referralCode || myCode),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      tx.update(referrerDoc.ref, {
+        referralsCount: (Number(refData.referralsCount) || 0) + 1,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return { ok: true, alreadyClaimed: false };
+    });
+
+    if (!claimed.ok) {
+      res.status(404).json({ error: claimed.reason || 'Failed to apply referral code.' });
+      return;
+    }
+    res.json({ ok: true, code: cleanCode, alreadyClaimed: Boolean(claimed.alreadyClaimed) });
+  } catch (err) {
+    handleServerError(res, err, 'Failed to apply referral code.');
   }
 });
 

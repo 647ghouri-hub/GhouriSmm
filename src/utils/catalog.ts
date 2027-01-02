@@ -172,7 +172,23 @@ const COMMENTS_REGEX = /\b(comments?|repl(?:y|ies))\b/i;
 const SHARES_REPOSTS_REGEX = /\b(shares?|reposts?|retweets?|forwards?)\b/i;
 const SAVES_REACTIONS_REGEX = /\b(saves?|saved|bookmarks?|reactions?|emoji\s*reactions?|favorites?|favourites?)\b/i;
 
-export const INSTAGRAM_TARGETED_CATEGORY = 'Instagram Targeted Country Services';
+function normalizeCatalogText(value: string | undefined): string {
+  return String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export const INSTAGRAM_LIKES_CATEGORY = 'Instagram Likes';
+export const INSTAGRAM_TARGETED_CATEGORY = 'Instagram Targeted Country Followers';
+export const INSTAGRAM_TARGETED_LIKES_CATEGORY = 'Instagram Targeted Country Likes';
+export const TIKTOK_PAK_SPONSOR_FOLLOWERS_CATEGORY = 'PAK REAL SPONSOR 🇵🇰 TikTok Followers';
+export const TIKTOK_PAK_SPONSOR_LIKES_CATEGORY = 'PAK REAL SPONSOR 🇵🇰 TikTok Likes';
+export const TIKTOK_PAK_SPONSOR_VIEWS_CATEGORY = 'PAK REAL SPONSOR 🇵🇰 TikTok Views';
+
+const TIKTOK_REAL_SPONSOR_REGEX =
+  /\b(real\s*spons[eo]r(?:ed)?|spons[eo]r(?:ed)?\s*ads?|spons[eo]r(?:ed)?)\b/i;
 
 const TARGETED_COUNTRY_REGEX =
   /\b(targeted|country\s*target\w*|pakistan|pakistani|pak\b|bangladesh|bengali|arab|arabic|arabia|saudi|uae|dubai|usa|u\.s\.a\.?|united\s*states|american|uk|united\s*kingdom|british|india|indian|brazil|brazilian|turkey|turkish|russia|russian|europe|european|germany|german|france|french|italy|italian|spain|spanish|canada|canadian|nigeria|nigerian|indonesia|indonesian|philippines|egypt|egyptian|iran|iranian|iraq|morocco|korea|korean|japan|japanese|australia|mexic\w*|vietnam|thailand|malaysia|africa|african|asia|asian|latin)\b/i;
@@ -202,9 +218,44 @@ export function isInstagramTargetedService(
     return false;
   }
   if (detectPlatformGroup(service) !== 'instagram') return false;
-  const cat = String(service.category || '').trim();
+  const cat = normalizeCatalogText(service.category);
+  const name = normalizeCatalogText(service.name);
   if (COMMENTS_REGEX.test(cat)) return false;
-  return TARGETED_COUNTRY_REGEX.test(cat) || /\btargeted\b/i.test(String(service.name || ''));
+  return TARGETED_COUNTRY_REGEX.test(cat) || /\btargeted\b/i.test(name);
+}
+
+function isInstagramTargetedFollowerService(
+  service: Pick<SmmService, 'category' | 'name'>
+): boolean {
+  const cat = normalizeCatalogText(service.category);
+  const name = normalizeCatalogText(service.name);
+  if (LIKES_REGEX.test(cat) || VIEWS_REGEX.test(cat) || SHARES_REPOSTS_REGEX.test(cat) || SAVES_REACTIONS_REGEX.test(cat)) {
+    return false;
+  }
+  if (FOLLOWERS_REGEX.test(cat)) return true;
+  if (LIKES_REGEX.test(name) || VIEWS_REGEX.test(name) || SHARES_REPOSTS_REGEX.test(name) || SAVES_REACTIONS_REGEX.test(name)) {
+    return false;
+  }
+  return FOLLOWERS_REGEX.test(name);
+}
+
+function getTikTokPakSponsorCategory(
+  service: Pick<SmmService, 'category' | 'name'>
+): string | null {
+  if (detectPlatformGroup(service) !== 'tiktok') return null;
+  const cat = normalizeCatalogText(service.category);
+  const name = normalizeCatalogText(service.name);
+  if (COMMENTS_REGEX.test(cat)) return null;
+  if (!TIKTOK_REAL_SPONSOR_REGEX.test(cat) && !TIKTOK_REAL_SPONSOR_REGEX.test(name)) {
+    return null;
+  }
+  if (FOLLOWERS_REGEX.test(cat)) return TIKTOK_PAK_SPONSOR_FOLLOWERS_CATEGORY;
+  if (LIKES_REGEX.test(cat)) return TIKTOK_PAK_SPONSOR_LIKES_CATEGORY;
+  if (VIEWS_REGEX.test(cat)) return TIKTOK_PAK_SPONSOR_VIEWS_CATEGORY;
+  if (FOLLOWERS_REGEX.test(name)) return TIKTOK_PAK_SPONSOR_FOLLOWERS_CATEGORY;
+  if (LIKES_REGEX.test(name)) return TIKTOK_PAK_SPONSOR_LIKES_CATEGORY;
+  if (VIEWS_REGEX.test(name)) return TIKTOK_PAK_SPONSOR_VIEWS_CATEGORY;
+  return null;
 }
 
 export function getDisplayCategoryName(
@@ -220,13 +271,37 @@ export function getDisplayCategoryName(
   ) {
     return rawCat;
   }
-  if (COMMENTS_REGEX.test(rawCat)) {
-    const platform = detectPlatformGroup(service);
+  const normCat = normalizeCatalogText(rawCat);
+  const normName = normalizeCatalogText(service.name);
+  const platform = detectPlatformGroup(service);
+
+  if (COMMENTS_REGEX.test(normCat)) {
     return MERGED_COMMENTS_LABEL[platform];
   }
-  if (isInstagramTargetedService(service)) {
-    return INSTAGRAM_TARGETED_CATEGORY;
+
+  if (platform === 'tiktok') {
+    const sponsorCat = getTikTokPakSponsorCategory(service);
+    if (sponsorCat) return sponsorCat;
   }
+
+  if (isInstagramTargetedService(service)) {
+    return isInstagramTargetedFollowerService(service)
+      ? INSTAGRAM_TARGETED_CATEGORY
+      : INSTAGRAM_TARGETED_LIKES_CATEGORY;
+  }
+
+  if (
+    platform === 'instagram' &&
+    (LIKES_REGEX.test(normCat) ||
+      (!FOLLOWERS_REGEX.test(normCat) &&
+        !VIEWS_REGEX.test(normCat) &&
+        !SHARES_REPOSTS_REGEX.test(normCat) &&
+        !SAVES_REACTIONS_REGEX.test(normCat) &&
+        LIKES_REGEX.test(normName)))
+  ) {
+    return INSTAGRAM_LIKES_CATEGORY;
+  }
+
   return rawCat;
 }
 
@@ -234,16 +309,19 @@ export function getServiceTypeSortRank(
   service: Pick<SmmService, 'category' | 'name'>
 ): number {
   const platform = detectPlatformGroup(service);
-  const category = String(service.category || '').trim();
-  const name = String(service.name || '').trim();
+  const rawCat = String(service.category || '').trim();
+  const category = normalizeCatalogText(rawCat);
+  const name = normalizeCatalogText(service.name);
 
-  if (
-    platform === 'instagram' &&
-    (category === INSTAGRAM_TARGETED_CATEGORY ||
-      (!COMMENTS_REGEX.test(category) &&
-        (TARGETED_COUNTRY_REGEX.test(category) || /\btargeted\b/i.test(name))))
-  ) {
-    return 6;
+  if (platform === 'instagram') {
+    if (rawCat === INSTAGRAM_TARGETED_CATEGORY) return 6;
+    if (rawCat === INSTAGRAM_TARGETED_LIKES_CATEGORY) return 7;
+    if (
+      !COMMENTS_REGEX.test(category) &&
+      (TARGETED_COUNTRY_REGEX.test(category) || /\btargeted\b/i.test(name))
+    ) {
+      return isInstagramTargetedFollowerService(service) ? 6 : 7;
+    }
   }
 
   const matchYoutube = (text: string): number | null => {
@@ -317,9 +395,17 @@ export function compareCatalogServices(a: SmmService, b: SmmService): number {
     const tb = getServiceTypeSortRank(b);
     if (ta !== tb) return ta - tb;
 
-    if (ta === 6 && detectPlatformGroup(a) === 'instagram') {
-      const aUsa = /\b(usa|u\.s\.a\.?|united\s*states|american)\b/i.test(`${a.category} ${a.name}`) ? 0 : 1;
-      const bUsa = /\b(usa|u\.s\.a\.?|united\s*states|american)\b/i.test(`${b.category} ${b.name}`) ? 0 : 1;
+    if ((ta === 6 || ta === 7) && detectPlatformGroup(a) === 'instagram') {
+      const aUsa = /\b(usa|u\.s\.a\.?|united\s*states|american)\b/i.test(
+        normalizeCatalogText(`${a.category} ${a.name}`)
+      )
+        ? 0
+        : 1;
+      const bUsa = /\b(usa|u\.s\.a\.?|united\s*states|american)\b/i.test(
+        normalizeCatalogText(`${b.category} ${b.name}`)
+      )
+        ? 0
+        : 1;
       if (aUsa !== bUsa) return aUsa - bUsa;
     }
   }

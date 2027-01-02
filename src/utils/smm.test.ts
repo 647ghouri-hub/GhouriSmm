@@ -117,6 +117,15 @@ test('computeResellerPrice, resolveEffectiveRate, detectPriceChange, maskSecretK
   assert.equal(computeResellerPrice(0, 60), 0);
   assert.equal(resolveEffectiveRate(2.4, 101, { '101': 1.95 }), 1.95);
   assert.equal(resolveEffectiveRate(2.4, 101, {}), 2.4);
+  assert.equal(resolveEffectiveRate(10, 101, {}, 10), 9);
+  assert.equal(resolveEffectiveRate(2.4, 101, {}, 25), 1.8);
+  assert.equal(resolveEffectiveRate(2.4, 101, { '101': 1.95 }, 50), 1.95);
+  assert.equal(resolveEffectiveRate(2.4, 101, {}, 99), 0.24);
+  const discountedOrder = validateOrderInput(sampleService, 'https://instagram.com/demo', 1000, 20, {
+    discountPercent: 25,
+  });
+  assert.equal(discountedOrder.valid, true);
+  assert.equal(discountedOrder.charge, 1.8);
   assert.equal(detectPriceChange(1.5, 1.75), true);
   assert.equal(detectPriceChange(1.5, 1.5), false);
   assert.equal(maskSecretKey('abcd12345678wxyz'), 'abcd****wxyz');

@@ -16,7 +16,8 @@ export function roundCurrency(value: number, decimals = 4): number {
 export function resolveEffectiveRate(
   baseRatePer1000: number,
   serviceId: number | string,
-  customRates?: Record<string, number>
+  customRates?: Record<string, number>,
+  discountPercent = 0
 ): number {
   if (customRates) {
     const override = customRates[String(serviceId)];
@@ -24,7 +25,12 @@ export function resolveEffectiveRate(
       return override;
     }
   }
-  return Number.isFinite(baseRatePer1000) && baseRatePer1000 >= 0 ? baseRatePer1000 : 0;
+  const safeBase = Number.isFinite(baseRatePer1000) && baseRatePer1000 >= 0 ? baseRatePer1000 : 0;
+  const safeDiscount = Number.isFinite(discountPercent) ? Math.min(90, Math.max(0, discountPercent)) : 0;
+  if (safeBase > 0 && safeDiscount > 0) {
+    return roundCurrency(safeBase * (1 - safeDiscount / 100), 4);
+  }
+  return safeBase;
 }
 
 export function calculateOrderCharge(
@@ -86,6 +92,7 @@ export function validateOrderInput(
     runs?: number;
     interval?: number;
     customRates?: Record<string, number>;
+    discountPercent?: number;
   }
 ): OrderValidationResult {
   if (!service) {
@@ -174,7 +181,12 @@ export function validateOrderInput(
     }
   }
 
-  const effectiveRate = resolveEffectiveRate(service.ratePer1000, service.id, options?.customRates);
+  const effectiveRate = resolveEffectiveRate(
+    service.ratePer1000,
+    service.id,
+    options?.customRates,
+    options?.discountPercent
+  );
   const charge = calculateOrderCharge(effectiveRate, effectiveQuantity, serviceType, runs);
 
   if (charge > userBalance) {
